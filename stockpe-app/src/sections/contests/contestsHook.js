@@ -182,8 +182,8 @@ export function useMyContests() {
       timestamp: new Date(entry.joined_at).toLocaleString("en-IN"),
       currency: entry.currency || "DEMO_CREDITS",
       entryAmount: Number(entry.entry_credits || 0),
-      entryFeeInr: `${formatAmount(entry.entry_credits, "0.00")} ${entry.currency === "DEMO_USDT" ? "Demo USDT" : "Credits"}`,
-      entryFeeUsdt: entry.currency === "DEMO_USDT" ? "Simulated" : "Demo credits",
+      entryFeeInr: `${formatAmount(entry.entry_credits, "0.00")} ${entry.currency === "DEMO_USDT" ? "USDT" : "Credits"}`,
+      entryFeeUsdt: entry.currency === "DEMO_USDT" ? "Non-withdrawable" : "Credits",
       predictionValue: entry.prediction_value === null ? null : Number(entry.prediction_value),
       rewardCredits: Number(entry.currency === "DEMO_USDT" ? entry.demo_usdt_reward : entry.reward_credits || 0),
       rank: entry.settlement_rank === null || entry.settlement_rank === undefined ? null : Number(entry.settlement_rank),
@@ -191,8 +191,8 @@ export function useMyContests() {
       prediction: entry.prediction_value === null
         ? "Not submitted"
         : formatAmount(entry.prediction_value),
-      prizeInr: Number(entry.currency === "DEMO_USDT" ? entry.demo_usdt_reward : entry.reward_credits || 0) > 0 ? `${formatAmount(entry.currency === "DEMO_USDT" ? entry.demo_usdt_reward : entry.reward_credits, "0.00")} ${entry.currency === "DEMO_USDT" ? "Demo USDT" : "Credits"}` : null,
-      prizeUsdt: entry.status === "WON" ? "Demo reward" : null,
+      prizeInr: Number(entry.currency === "DEMO_USDT" ? entry.demo_usdt_reward : entry.reward_credits || 0) > 0 ? `${formatAmount(entry.currency === "DEMO_USDT" ? entry.demo_usdt_reward : entry.reward_credits, "0.00")} ${entry.currency === "DEMO_USDT" ? "USDT" : "Credits"}` : null,
+      prizeUsdt: entry.status === "WON" ? "Reward" : null,
       accuracy: null,
     })));
   }, [activeFilter]);
@@ -219,7 +219,7 @@ export function useMyContests() {
     const won = joinedList.filter((i) => i.status.includes("WON")).length;
     const lost = joinedList.filter((i) => i.status === "LOST").length;
     const currencies = new Set(joinedList.map((item) => item.currency));
-    const unit = currencies.size > 1 ? null : currencies.has("DEMO_USDT") ? "Demo USDT" : "Credits";
+    const unit = currencies.size > 1 ? null : currencies.has("DEMO_USDT") ? "USDT" : "Credits";
 
     return {
       totalJoined,

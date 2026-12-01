@@ -23,10 +23,12 @@ import PredictionModalSheet from "../components/PredictionModalSheet";
 import OrderSuccessModal from "../components/OrderSuccessModal";
 import { usePullToRefresh } from "../../../hooks/usePullToRefresh";
 
-export default function EventDetailScreen({ eventId }) {
+export default function EventDetailScreen({ eventId, initialInfoTab }) {
   const insets = useSafeAreaInsets();
   const [isTradeSheetVisible, setIsTradeSheetVisible] = useState(false);
-  const [activeInfoTab, setActiveInfoTab] = useState("PRIZES");
+  const [activeInfoTab, setActiveInfoTab] = useState(
+    String(initialInfoTab || "").toUpperCase() === "BOARD" ? "BOARD" : "PRIZES"
+  );
 
   const { event, isLoading, error, refreshEvent } = useEventDetail(eventId);
   const { refreshing, onRefresh } = usePullToRefresh(refreshEvent);
