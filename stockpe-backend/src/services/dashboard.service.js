@@ -17,8 +17,14 @@ function serializeContest(row) {
         title: row.title,
         question: row.question,
         status: row.status,
-        contestType: row.contest_type || "CUSTOM",
-        currentPrice: Number(row.current_price),
+contestType: row.contest_type || "CUSTOM",
+instrument: {
+    code: row.instrument_code || "",
+    name: row.instrument_name || "",
+},
+priceProvider: row.price_provider || null,
+priceObservedAt: row.price_observed_at || null,
+currentPrice: Number(row.current_price),
         changePercent: Number(row.change_percent),
         isPositive: Number(row.change_percent) >= 0,
         entryCredits: Number(row.entry_credits),
@@ -108,30 +114,70 @@ async function getDashboard({ filter }) {
 
     const [metricsResult, contestsResult, countsResult, tickerResult] = await Promise.all([
         pool.query(
-            `SELECT prize_pool_credits, live_players, paid_out_credits, updated_at
-             FROM demo_dashboard_metrics WHERE singleton = TRUE`
+            `SELECT
+                COALESCE((
+                    SELECT SUM(usdt.prize_pool_atomic)::numeric / 1000000
+                    FROM demo_dashboard_contests contest
+                    JOIN demo_usdt_contests usdt ON usdt.contest_id = contest.id
+                    WHERE contest.status IN ('SOON', 'OPEN', 'LIVE')
+                ), 0) AS prize_pool_usdt,
+                COALESCE((
+                    SELECT SUM(contest.prize_pool_credits)::numeric
+                    FROM demo_dashboard_contests contest
+                    LEFT JOIN demo_usdt_contests usdt ON usdt.contest_id = contest.id
+                    WHERE contest.status IN ('SOON', 'OPEN', 'LIVE')
+                      AND usdt.contest_id IS NULL
+                ), 0) AS prize_pool_credits,
+                COALESCE((
+                    SELECT COUNT(DISTINCT entry.user_id)
+                    FROM demo_contest_entries entry
+                    JOIN demo_dashboard_contests contest ON contest.id = entry.contest_id
+                    WHERE entry.status = 'ACTIVE'
+                      AND contest.status IN ('OPEN', 'LIVE')
+                ), 0) AS live_players,
+                COALESCE((
+                    SELECT SUM(activity.amount_atomic)::numeric / 1000000
+                    FROM demo_usdt_activity activity
+                    WHERE activity.activity_type = 'REWARD'
+                ), 0) AS paid_out_usdt,
+                COALESCE((
+                    SELECT SUM(entry.reward_credits)::numeric
+                    FROM demo_contest_entries entry
+                    LEFT JOIN demo_usdt_contests usdt ON usdt.contest_id = entry.contest_id
+                    WHERE entry.status = 'WON'
+                      AND usdt.contest_id IS NULL
+                ), 0) AS paid_out_credits,
+                NOW() AS updated_at`
         ),
         pool.query(
             `SELECT contest.public_id, contest.title, contest.question, contest.status,
                     EXISTS (SELECT 1 FROM demo_usdt_contests dc WHERE dc.contest_id=contest.id) AS demo_usdt,
                     contest.entry_credits, contest.prize_pool_credits, contest.prize_distribution, contest.player_capacity,
                     (SELECT COUNT(*)::INTEGER FROM demo_contest_entries entry WHERE entry.contest_id=contest.id) AS player_count,
-                    contest.opens_at, contest.live_at, contest.closes_at, contest.contest_type, contest.settlement_source,
-                    quote.value::TEXT AS current_price, quote.change_percent::TEXT AS change_percent,
+contest.opens_at, contest.live_at, contest.closes_at, contest.contest_type, contest.settlement_source,
+instrument.code AS instrument_code,
+instrument.display_name AS instrument_name,
+quote.provider_key AS price_provider,
+quote.observed_at AS price_observed_at,
+quote.value::TEXT AS current_price, quote.change_percent::TEXT AS change_percent,
                     GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (contest.opens_at - NOW()))))::INTEGER
                         AS seconds_until_open,
                     GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (contest.live_at - NOW()))))::INTEGER
                         AS seconds_until_live,
                     GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (contest.closes_at - NOW()))))::INTEGER
                         AS seconds_until_close
-             FROM demo_dashboard_contests contest
-             JOIN LATERAL (
-                 SELECT value, change_percent
-                 FROM market_price_snapshots
-                 WHERE instrument_id = contest.instrument_id
-                 ORDER BY observed_at DESC
-                 LIMIT 1
-             ) quote ON TRUE
+
+FROM demo_dashboard_contests contest
+JOIN market_instruments instrument
+    ON instrument.id = contest.instrument_id
+JOIN LATERAL (
+    SELECT value, change_percent, provider_key, observed_at
+    FROM market_price_snapshots
+    WHERE instrument_id = contest.instrument_id
+    ORDER BY observed_at DESC
+    LIMIT 1
+) quote ON TRUE
+
              ${whereClause}
              ORDER BY contest.display_order ASC, contest.closes_at ASC`,
             parameters
@@ -160,10 +206,6 @@ async function getDashboard({ filter }) {
     ]);
 
     const metrics = metricsResult.rows[0];
-    if (!metrics) {
-        throw new Error("Dashboard demo metrics have not been configured");
-    }
-
     const counts = { ALL: 0, LIVE: 0, OPEN: 0, SOON: 0 };
     for (const row of countsResult.rows) {
         counts[row.status] = row.count;
@@ -177,9 +219,13 @@ async function getDashboard({ filter }) {
         filters: counts,
         disclaimer: "Demo credits have no cash value. Entries, payouts, deposits, and withdrawals are disabled.",
         summary: {
-            prizePoolCredits: Number(metrics.prize_pool_credits),
+            // Keep legacy fields during the client rollout. New clients must
+            // use the explicitly named currency values below.
+            prizePoolCredits: Number(metrics.prize_pool_usdt || metrics.prize_pool_credits),
             livePlayers: Number(metrics.live_players),
-            paidOutCredits: Number(metrics.paid_out_credits),
+            paidOutCredits: Number(metrics.paid_out_usdt || metrics.paid_out_credits),
+            prizePoolUsdt: Number(metrics.prize_pool_usdt),
+            paidOutUsdt: Number(metrics.paid_out_usdt),
             updatedAt: metrics.updated_at,
         },
         ticker: tickerResult.rows.map((row) => ({

@@ -29,7 +29,7 @@ function getFeedCountdownLabel(status) {
 }
 
 function getContestTypeLabel(contestType) {
-  return ({ DAY_OPEN: "DAY OPEN", ONE_HOUR: "10 AM", MIDDAY: "MIDDAY", CLOSING: "CLOSING", NEXT_DAY_CLOSE: "NEXT-DAY" })[contestType] || "SCHEDULED";
+  return ({ DAY_OPEN: "Day Open Prediction", ONE_HOUR: "10 AM Prediction", MIDDAY: "Midday Prediction", CLOSING: "Closing Prediction", NEXT_DAY_CLOSE: "Next-Day Close Prediction" })[contestType] || "Scheduled Prediction";
 }
 
 function toIstDateKey(value) {
@@ -60,14 +60,14 @@ function getCardState(status, opensAt, liveAt, closesAt) {
     return {
       stateLabel: "OPENS SOON",
       scheduleLabel: `Target: ${formatIstDateTime(closesAt, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`,
-      stateDetail: `Entries open ${formatIstDateTime(opensAt, { weekday: "short", hour: "numeric", minute: "2-digit" })}`,
+      stateDetail: formatIstDateTime(opensAt, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }),
     };
   }
   if (state === "OPEN") {
     return {
       stateLabel: "ENTRIES OPEN",
       scheduleLabel: `Target: ${formatIstDateTime(closesAt, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`,
-      stateDetail: `Prediction locks ${formatIstDateTime(liveAt || closesAt, { hour: "numeric", minute: "2-digit" })}`,
+      stateDetail: formatIstDateTime(liveAt || closesAt, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }),
     };
   }
   if (state === "LIVE") {
@@ -96,6 +96,17 @@ export function formatCountdown(seconds) {
 }
 
 export function toFeedCard(contest, now = Date.now()) {
+  const provider = String(contest.priceProvider || "").toLowerCase();
+  const hasNumericPrice =
+    Number.isFinite(Number(contest.currentPrice)) &&
+    Number(contest.currentPrice) > 0;
+  // AWS staging currently returns a valid contest snapshot without the newer
+  // priceProvider field. Accept that server-side snapshot, while still
+  // rejecting an explicitly marked fallback value.
+  const hasVerifiedPrice =
+    hasNumericPrice &&
+    provider !== "fallback" &&
+    (!provider || ["yahoo-chart", "yahoo-finance", "dhan", "dhan-live"].includes(provider));
   const opensAt = new Date(contest.opensAt).getTime();
   const closesAt = new Date(contest.closesAt).getTime();
   const isSoon = contest.status === "SOON";
@@ -125,12 +136,27 @@ export function toFeedCard(contest, now = Date.now()) {
     targetDateKey: toIstDateKey(contest.closesAt),
     typeOrder: CONTEST_TYPE_ORDER[contestType] || CONTEST_TYPE_ORDER.CUSTOM,
     ...presentation,
-    currentPrice: Number(contest.currentPrice).toLocaleString("en-IN", {
+
+currentPrice: hasVerifiedPrice
+  ? Number(contest.currentPrice).toLocaleString("en-IN", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
-    }),
-    change: `${Number(contest.changePercent).toFixed(2)}%`,
-    isPositive: contest.isPositive,
+    })
+  : "Market data loading…",
+
+change:
+  hasVerifiedPrice &&
+  contest.changePercent != null &&
+  String(contest.changePercent).trim() !== "" &&
+  Number.isFinite(Number(contest.changePercent))
+    ? `${Number(contest.changePercent).toFixed(2)}%`
+    : null,
+
+isPositive: Number(contest.changePercent) >= 0,
+
+priceProvider: contest.priceProvider || null,
+priceObservedAt: contest.priceObservedAt || null,
+
     prizePool: contest.currency === 'DEMO_USDT' ? `${contest.prizePoolCredits} USDT` : formatCredits(contest.prizePoolCredits),
     prizePoolLabel: "DEMO POOL",
     entry: contest.currency === 'DEMO_USDT' ? `${contest.entryCredits} USDT` : formatCredits(contest.entryCredits),

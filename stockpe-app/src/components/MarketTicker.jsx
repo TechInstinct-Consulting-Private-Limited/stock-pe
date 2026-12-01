@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Animated,
   Easing,
@@ -6,79 +6,121 @@ import {
   Text,
   View,
 } from "react-native";
-import { getDemoDashboard, getLiveIndices } from "../services/api";
-import { subscribeToLiveMarket } from "../services/liveMarketStream";
+import { getLiveIndices } from "../services/api";
+import {
+  subscribeToLiveMarket,
+  subscribeToDisplayMarket,
+  usePriceMovement,
+} from "../services/liveMarketStream";
+
 
 const FALLBACK_INDICES = [
   {
     symbol: "NIFTY 50",
-    value: "24,187.65",
-    change: "+0.84%",
+    rawSymbol: "^NSEI",
+    value: "Loading…",
+    change: null,
     isPositive: true,
   },
   {
     symbol: "SENSEX",
-    value: "79,432.18",
-    change: "-0.31%",
-    isPositive: false,
+    rawSymbol: "^BSESN",
+    value: "Loading…",
+    change: null,
+    isPositive: true,
   },
   {
     symbol: "BANK NIFTY",
-    value: "51,843.25",
-    change: "+1.12%",
+    rawSymbol: "^NSEBANK",
+    value: "Loading…",
+    change: null,
     isPositive: true,
   },
   {
     symbol: "MIDCAP",
-    value: "13,240.50",
-    change: "+0.45%",
+    rawSymbol: "NIFTY_MIDCAP_100.NS",
+    value: "Loading…",
+    change: null,
     isPositive: true,
   },
   {
     symbol: "NIFTY IT",
-    value: "38,750.00",
-    change: "+1.65%",
+    rawSymbol: "^CNXIT",
+    value: "Loading…",
+    change: null,
+    isPositive: true,
+  },
+  {
+    symbol: "NIFTY AUTO",
+    rawSymbol: "^CNXAUTO",
+    value: "Loading…",
+    change: null,
+    isPositive: true,
+  },
+  {
+    symbol: "NIFTY FMCG",
+    rawSymbol: "^CNXFMCG",
+    value: "Loading…",
+    change: null,
+    isPositive: true,
+  },
+  {
+    symbol: "NIFTY PHARMA",
+    rawSymbol: "^CNXPHARMA",
+    value: "Loading…",
+    change: null,
     isPositive: true,
   },
 ];
 
+function sanitizeMarketQuote(quote) {
+  const price = Number(quote.rawValue);
+
+  if (
+    quote.provider === "fallback" ||
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
+    return {
+      ...quote,
+      value: "Live price unavailable",
+      change: null,
+      rawValue: null,
+      percentChange: null,
+      isPositive: null,
+      provider: null,
+    };
+  }
+
+  return quote;
+}
+
 export default function MarketTicker() {
-  const scrollAnim = useRef(new Animated.Value(0)).current;
+  const [scrollAnim] = useState(() => new Animated.Value(0));
   const [indices, setIndices] = useState(FALLBACK_INDICES);
+  const [displayPrices, setDisplayPrices] = useState({});
 
   useEffect(() => {
     let isMounted = true;
 
-    async function fetchMarketData() {
-      try {
-        const res = await getLiveIndices();
-        if (isMounted && res?.data && Array.isArray(res.data) && res.data.length > 0) {
-          setIndices(res.data);
-        }
-      } catch (err) {
-        // Preserve the existing dashboard ticker as an offline/API fallback.
-        try {
-          const dashboard = await getDemoDashboard("ALL");
-          if (isMounted && dashboard.ticker?.length) {
-            setIndices(
-              dashboard.ticker.map((item) => ({
-                symbol: item.label,
-                value: Number(item.value).toLocaleString("en-IN", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                }),
-                change: `${Number(item.changePercent).toFixed(2)}%`,
-                isPositive: Number(item.changePercent) >= 0,
-              })),
-            );
-          }
-        } catch (_fallbackError) {
-          // Keep the built-in values during an offline or initial API failure.
-        }
-        // Keep the built-in values during an API failure. Do not write server
-        // error details to device logs in the released application.
-      }
+
+async function fetchMarketData() {
+  try {
+    const res = await getLiveIndices();
+
+    if (
+      isMounted &&
+      Array.isArray(res?.data) &&
+      res.data.length > 0
+    ) {
+      setIndices(res.data.map(sanitizeMarketQuote));
     }
+  } catch (_error) {
+    // Preserve the last received quotes.
+    // Never generate artificial market prices.
+  }
+}
+
 
     fetchMarketData();
 
@@ -91,16 +133,56 @@ export default function MarketTicker() {
     };
   }, []);
 
-  useEffect(() => subscribeToLiveMarket((updates) => {
-    setIndices((current) => {
-      const updateBySymbol = new Map(updates.map((item) => [item.rawSymbol || item.symbol, item]));
-      return current.map((item) => updateBySymbol.get(item.rawSymbol || item.symbol) || item);
+  useEffect(() => {
+    return subscribeToLiveMarket((updates) => {
+      setIndices((current) => {
+        const updateBySymbol = new Map(
+          updates.map((item) => [
+            item.rawSymbol || item.symbol,
+            sanitizeMarketQuote(item),
+          ])
+        );
+
+        return current.map(
+          (item) =>
+            updateBySymbol.get(item.rawSymbol || item.symbol) ||
+            item
+        );
+      });
     });
-  }), []);
+  }, []);
+
+  useEffect(() => {
+  return subscribeToDisplayMarket((updates) => {
+    setDisplayPrices((current) => {
+      const next = { ...current };
+
+      for (const quote of updates) {
+        if (!quote?.rawSymbol) continue;
+
+        next[quote.rawSymbol] = quote;
+      }
+
+      return next;
+    });
+  });
+}, []);
 
   // Repeat items to create an uninterrupted continuous ribbon
+  const liveIndices = indices.map((item) => {
+  const latestQuote = displayPrices[item.rawSymbol];
+
+  return latestQuote
+    ? {
+        ...item,
+        ...latestQuote,
+      }
+    : item;
+});
   const repeatCount = Math.max(6, Math.ceil(30 / (indices.length || 1)));
-  const tickerItems = Array(repeatCount).fill(indices).flat();
+  const tickerItems = Array(repeatCount)
+    .fill(liveIndices)
+    .flat();
 
   useEffect(() => {
     // Universal loop on Web, iOS, and Android
@@ -138,22 +220,34 @@ export default function MarketTicker() {
         {tickerItems.map((item, index) => (
           <View key={`${item.symbol || item.rawSymbol}-${index}`} style={styles.tickerItem}>
             <Text style={styles.symbolText}>{item.symbol || item.name}</Text>
-            <Text style={styles.valueText}>{item.value}</Text>
-            <View
-              style={[
-                styles.changeTag,
-                item.isPositive ? styles.greenTag : styles.redTag,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.changeText,
-                  item.isPositive ? styles.greenText : styles.redText,
-                ]}
-              >
-                {item.isPositive ? "↗" : "↘"} {item.change}
-              </Text>
-            </View>
+       <TickerPrice item={item} />
+
+      <View
+        style={[
+          styles.changeTag,
+          !Number.isFinite(Number.parseFloat(item.change))
+            ? styles.neutralTag
+            : item.isPositive
+              ? styles.greenTag
+              : styles.redTag,
+        ]}
+      >
+        <Text
+          style={[
+            styles.changeText,
+            !Number.isFinite(Number.parseFloat(item.change))
+              ? styles.neutralText
+              : item.isPositive
+                ? styles.greenText
+                : styles.redText,
+          ]}
+        >
+          {!Number.isFinite(Number.parseFloat(item.change))
+            ? "Syncing"
+            : `${item.isPositive ? "\u2197" : "\u2198"} ${item.change}`}
+        </Text>
+      </View>
+
             {String(item.provider || "").startsWith("dhan") && (
               <View style={styles.livePill}>
                 <View style={styles.liveDot} />
@@ -165,6 +259,31 @@ export default function MarketTicker() {
         ))}
       </Animated.View>
     </View>
+  );
+}
+
+function TickerPrice({ item }) {
+  const priceColor = usePriceMovement(
+    item.value,
+    item.rawSymbol || item.symbol
+  );
+
+  return (
+    <Text
+      style={[
+        styles.valueText,
+        priceColor ? { color: priceColor } : null,
+        priceColor
+          ? {
+              backgroundColor:
+                priceColor === "#16A34A" ? "#DCFCE7" : "#FEE2E2",
+              borderRadius: 4,
+            }
+          : null,
+      ]}
+    >
+      {item.value}
+    </Text>
   );
 }
 
@@ -182,6 +301,13 @@ const styles = StyleSheet.create({
     elevation: 1,
     width: "100%",
   },
+
+  neutralTag: {
+  backgroundColor: "#F1F5F9",
+},
+neutralText: {
+  color: "#64748B",
+},
   animatedRow: {
     flexDirection: "row",
     alignItems: "center",

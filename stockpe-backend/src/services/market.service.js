@@ -1,18 +1,4 @@
-const YahooFinanceModule = require("yahoo-finance2");
-const YahooFinanceClass = YahooFinanceModule.default || YahooFinanceModule;
 const { fetchDhanQuotes, isDhanConfigured } = require("./market-providers/dhan.provider");
-
-// Support both v4 class instantiation and legacy singleton
-let yfInstance;
-try {
-  if (typeof YahooFinanceClass === "function" && YahooFinanceClass.prototype) {
-    yfInstance = new YahooFinanceClass();
-  } else {
-    yfInstance = YahooFinanceClass;
-  }
-} catch {
-  yfInstance = YahooFinanceClass;
-}
 
 // Map of index symbols to clean display names
 const INDICES_CONFIG = [
@@ -50,7 +36,14 @@ let cache = {
   lastUpdated: 0,
 };
 
+let marketRefreshPromise = null;
+
 const CACHE_TTL_MS = 20 * 1000; // 20-second cache
+
+const YAHOO_CHART_BASE_URL =
+  "https://query1.finance.yahoo.com/v8/finance/chart";
+
+const YAHOO_CHART_TIMEOUT_MS = 10_000;
 
 function formatLiveDhanQuote({ lastPrice, previousClose, exchangeSegment, securityId }) {
   const config = INDICES_CONFIG.find((item) =>
@@ -103,8 +96,9 @@ function applyDhanLiveTick(tick) {
   if (!quote) return null;
 
   const current = cache.data || getFallbackList();
-  cache.data = current.map((item) => item.rawSymbol === quote.rawSymbol ? quote : item);
-  cache.lastUpdated = Date.now();
+  cache.data = current.map((item) =>
+    item.rawSymbol === quote.rawSymbol ? quote : item
+  );
   return quote;
 }
 
@@ -118,11 +112,85 @@ function getDhanLiveSubscriptions() {
     }));
 }
 
+async function fetchYahooChartQuote(symbol) {
+  const url =
+    `${YAHOO_CHART_BASE_URL}/${encodeURIComponent(symbol)}` +
+    "?interval=1m&range=1d";
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(YAHOO_CHART_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const error = new Error(
+      `Yahoo Chart request failed (${response.status})`
+    );
+
+    error.status = response.status;
+    throw error;
+  }
+
+  const payload = await response.json();
+  const meta = payload?.chart?.result?.[0]?.meta;
+
+  if (!meta) {
+    throw new Error(
+      `Yahoo Chart data unavailable for ${symbol}`
+    );
+  }
+
+  const price = meta.regularMarketPrice;
+  const quoteTime = meta.regularMarketTime;
+
+  const change =
+    meta.regularMarketChange ?? meta.fulldayChange;
+
+  const percentChange =
+    meta.regularMarketChangePercent ??
+    meta.fulldayChangePercent;
+
+  if (
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isFinite(quoteTime) ||
+    quoteTime <= 0 ||
+    !Number.isFinite(change) ||
+    !Number.isFinite(percentChange)
+  ) {
+    throw new Error(
+      `Invalid Yahoo Chart quote for ${symbol}`
+    );
+  }
+
+  return {
+    symbol: meta.symbol || symbol,
+    regularMarketPrice: price,
+    regularMarketChange: change,
+    regularMarketChangePercent: percentChange,
+    regularMarketTime: new Date(quoteTime * 1000),
+    currency: meta.currency || "INR",
+    marketState: meta.marketState || "UNKNOWN",
+    provider: "yahoo-chart",
+  };
+}
+
 function formatQuote(quote, config) {
   const currentPrice = quote?.regularMarketPrice ?? quote?.regularMarketPreviousClose ?? config.fallback.rawValue;
   const change = quote?.regularMarketChange ?? 0;
   const percentChange = quote?.regularMarketChangePercent ?? 0;
   const isPositive = change >= 0;
+
+  const quoteTime = quote?.regularMarketTime;
+
+const quoteUpdatedAt =
+  quoteTime instanceof Date &&
+  Number.isFinite(quoteTime.getTime())
+    ? quoteTime.toISOString()
+    : null;
 
   return {
     symbol: config.shortName || quote.symbol,
@@ -139,7 +207,11 @@ function formatQuote(quote, config) {
     isPositive: isPositive,
     marketState: quote?.marketState || "REGULAR",
     currency: quote?.currency || "INR",
-    provider: "yahoo-finance",
+    // Chart is the one Yahoo adapter used by the application. Keeping this
+    // provider name intact lets dashboard snapshots and WebSocket updates use
+    // the same validation rule.
+    provider: quote?.provider || "yahoo-chart",
+    quoteUpdatedAt,
   };
 }
 
@@ -244,7 +316,7 @@ async function searchContestInstruments(query) {
 /**
  * Fetch real live stock indices
  */
-async function getLiveIndices(forceRefresh = false) {
+async function fetchLiveIndices(forceRefresh = false) {
   const now = Date.now();
   if (!forceRefresh && cache.data && (now - cache.lastUpdated) < CACHE_TTL_MS) {
     return {
@@ -269,7 +341,9 @@ async function getLiveIndices(forceRefresh = false) {
       }
     }
     const yahooConfigs = INDICES_CONFIG.filter((config) => !dhanQuotes.has(config.symbol));
-    const yahooResults = await Promise.allSettled(yahooConfigs.map((config) => yfInstance.quote(config.symbol)));
+    const yahooResults = await Promise.allSettled(
+      yahooConfigs.map((config) => fetchYahooChartQuote(config.symbol))
+    );
     const yahooBySymbol = new Map(yahooResults.map((result, index) => [yahooConfigs[index].symbol, result]));
 
     const formattedList = [];
@@ -281,7 +355,14 @@ async function getLiveIndices(forceRefresh = false) {
       if (dhanQuote) {
         formattedList.push(formatDhanQuote(dhanQuote, config));
         freshRawSymbols.push(config.symbol);
-      } else if (yahooResult?.status === "fulfilled" && yahooResult.value) {
+     } else if (
+  yahooResult?.status === "fulfilled" &&
+  yahooResult.value &&
+  Number.isFinite(yahooResult.value.regularMarketPrice) &&
+  yahooResult.value.regularMarketPrice > 0 &&
+  Number.isFinite(yahooResult.value.regularMarketChange) &&
+  Number.isFinite(yahooResult.value.regularMarketChangePercent)
+) {
         formattedList.push(formatQuote(yahooResult.value, config));
         freshRawSymbols.push(config.symbol);
       } else {
@@ -334,6 +415,33 @@ async function getLiveIndices(forceRefresh = false) {
   }
 }
 
+async function getLiveIndices(forceRefresh = false) {
+  if (marketRefreshPromise) {
+    return marketRefreshPromise;
+  }
+
+  marketRefreshPromise = fetchLiveIndices(forceRefresh);
+
+  try {
+    return await marketRefreshPromise;
+  } finally {
+    marketRefreshPromise = null;
+  }
+}
+
+async function getYahooDisplayQuotes() {
+  const results = await Promise.allSettled(
+    INDICES_CONFIG.map(async (config) => {
+      const quote = await fetchYahooChartQuote(config.symbol);
+      return formatQuote(quote, config);
+    })
+  );
+
+  return results
+    .filter((result) => result.status === "fulfilled")
+    .map((result) => result.value);
+}
+
 module.exports = {
   getLiveIndices,
   INDICES_CONFIG,
@@ -341,4 +449,5 @@ module.exports = {
   searchContestInstruments,
   getDhanLiveSubscriptions,
   applyDhanLiveTick,
+    getYahooDisplayQuotes,
 };

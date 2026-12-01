@@ -1,4 +1,5 @@
 const DHAN_QUOTE_URL = "https://api.dhan.co/v2/marketfeed/quote";
+const { logProviderCall } = require("../api-observability.service");
 
 function isDhanConfigured(env = process.env) {
   return String(env.MARKET_DATA_PROVIDER || "").trim().toLowerCase() === "dhan"
@@ -48,6 +49,9 @@ async function fetchDhanQuotes(instruments, { env = process.env, fetchImpl = glo
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
+  const startedAt = Date.now();
+  let statusCode = null;
+  let failure = null;
   try {
     const response = await fetchImpl(DHAN_QUOTE_URL, {
       method: "POST",
@@ -61,6 +65,7 @@ async function fetchDhanQuotes(instruments, { env = process.env, fetchImpl = glo
       signal: controller.signal,
     });
 
+    statusCode = response.status;
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || payload?.status === "failure") {
       throw new Error(`Dhan quote request failed (${response.status})`);
@@ -73,8 +78,12 @@ async function fetchDhanQuotes(instruments, { env = process.env, fetchImpl = glo
       if (normalized) quotes.set(instrument.symbol, normalized);
     });
     return quotes;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     clearTimeout(timeout);
+    void logProviderCall({ provider: "DHAN", operation: "marketfeed.quote", method: "POST", startedAt, statusCode, error: failure, metadata: { instrumentCount: instruments.length, segmentCount: Object.keys(grouped).length } });
   }
 }
 
