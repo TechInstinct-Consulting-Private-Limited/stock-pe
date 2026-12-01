@@ -40,5 +40,7 @@ const createNotificationCampaign = respond(async (req) => ({ campaign: await not
 const dashboardOverview = respond(async () => ({ overview: await dashboard.getOverview() }));
 const listTutorials = respond(async () => ({ tutorials: await tutorials.listTutorialsForAdmin() }));
 const updateTutorial = respond(async (req) => ({ tutorial: await tutorials.updateTutorial({ key: req.params.key, input: req.body || {} }) }));
+const requestTutorialVideoUpload = respond(async (req) => ({ upload: await tutorials.requestVideoUpload({ key: req.params.key, input: req.body || {} }) }));
+const completeTutorialVideoUpload = respond(async (req) => ({ tutorial: await tutorials.completeVideoUpload({ key: req.params.key, input: req.body || {} }) }));
 
-module.exports = { approvePayout, changeStatus, completePayout, create, createBulkSchedule, createNotificationCampaign, createPayout, dashboardOverview, details, entries, list, listNotifications, listPayouts, listTutorials, listUsers, listWallets, notificationMetrics, notificationTemplates, rejectPayout, settle, update, updateTutorial, userActivity, userContests, userKyc, userNotifications, userOverview, userWallet };
+module.exports = { approvePayout, changeStatus, completePayout, completeTutorialVideoUpload, create, createBulkSchedule, createNotificationCampaign, createPayout, dashboardOverview, details, entries, list, listNotifications, listPayouts, listTutorials, listUsers, listWallets, notificationMetrics, notificationTemplates, rejectPayout, requestTutorialVideoUpload, settle, update, updateTutorial, userActivity, userContests, userKyc, userNotifications, userOverview, userWallet };

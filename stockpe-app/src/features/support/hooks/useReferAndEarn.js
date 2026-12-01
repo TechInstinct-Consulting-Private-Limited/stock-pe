@@ -1,31 +1,37 @@
 import { useState, useEffect } from "react";
-import {
-  REFERRAL_DATA,
-  fetchReferralSummary,
-} from "../services/supportService";
+import { fetchReferralSummary } from "../services/supportService";
+
+const EMPTY_REFERRAL_DATA = {
+  referralCode: "",
+  inviteUrl: null,
+  programActive: false,
+  programMessage: "Loading referral program details…",
+  totalReferralsCount: 0,
+  qualifiedReferralsCount: 0,
+  totalRewardedPaise: 0,
+  pendingRewardPaise: 0,
+  friends: [],
+};
 
 export function useReferAndEarn() {
-  const [data, setData] = useState(REFERRAL_DATA);
-  const [isLoading, setIsLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [data, setData] = useState(EMPTY_REFERRAL_DATA);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
-    setIsLoading(true);
+    let active = true;
     fetchReferralSummary().then((res) => {
+      if (!active) return;
       setIsLoading(false);
       if (res.success) setData(res.data);
+      else setError(res.error);
     });
+    return () => { active = false; };
   }, []);
-
-  const handleCopyCode = () => {
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
-  };
 
   return {
     data,
     isLoading,
-    copied,
-    handleCopyCode,
+    error,
   };
 }

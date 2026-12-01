@@ -1,69 +1,21 @@
-// Support & Growth Feature Service: Referrals, FAQ & Ticket Support Data Engine
-// Standardized async Promise contracts ready for backend REST/GraphQL endpoints.
+// Support & Growth Feature Service. Referral values are loaded from the
+// authenticated backend; no fabricated users, INR rewards, or invite counts.
+import { getProfileReferrals } from "../../../services/api";
 
-export const REFERRAL_DATA = {
-  referralCode: "STOCK-ARJUN",
-  shareUrl: "https://stockpe.app/join/STOCK-ARJUN",
-  totalReferralsCount: 18,
-  activeTradersCount: 12,
-  totalBonusEarnedInr: 4500,
-  pendingBonusInr: 750,
-  rewardPerReferralInr: 250,
-  steps: [
-    {
-      step: 1,
-      title: "Share your invite link",
-      desc: "Share your unique code with friends & trading groups.",
-      icon: "share-social-outline",
-    },
-    {
-      step: 2,
-      title: "Friend completes KYC & deposits",
-      desc: "They get ₹100 welcome bonus on their 1st deposit.",
-      icon: "wallet-outline",
-    },
-    {
-      step: 3,
-      title: "You both earn cash rewards",
-      desc: "Instant ₹250 cash added to your wallet for each friend.",
-      icon: "gift-outline",
-    },
-  ],
-  friendsList: [
-    {
-      id: "ref-1",
-      name: "Rohan Sharma",
-      date: "02 Sept 2026",
-      status: "COMPLETED",
-      bonusInr: 250,
-      avatar: "RS",
-    },
-    {
-      id: "ref-2",
-      name: "Pooja Verma",
-      date: "01 Sept 2026",
-      status: "COMPLETED",
-      bonusInr: 250,
-      avatar: "PV",
-    },
-    {
-      id: "ref-3",
-      name: "Vikram Singh",
-      date: "31 Aug 2026",
-      status: "PENDING_TRADE",
-      bonusInr: 250,
-      avatar: "VS",
-    },
-    {
-      id: "ref-4",
-      name: "Ananya Iyer",
-      date: "28 Aug 2026",
-      status: "COMPLETED",
-      bonusInr: 250,
-      avatar: "AI",
-    },
-  ],
+const result = async (work) => {
+  try {
+    return { success: true, data: await work() };
+  } catch (error) {
+    return {
+      success: false,
+      error: error?.message || "Unable to load referral details.",
+    };
+  }
 };
+
+export function fetchReferralSummary() {
+  return result(async () => (await getProfileReferrals()).referral);
+}
 
 export const FAQ_CATEGORIES = [
   { id: "ALL", label: "All Questions" },
@@ -110,15 +62,6 @@ export const FAQ_DATA = [
       "Yes, PAN card verification is mandatory as per Indian financial regulations before your first withdrawal can be processed.",
   },
 ];
-
-// Async API Service Handlers
-export async function fetchReferralSummary() {
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      resolve({ success: true, data: REFERRAL_DATA });
-    }, 150);
-  });
-}
 
 export async function fetchFaqs({ category = "ALL" } = {}) {
   return new Promise((resolve) => {

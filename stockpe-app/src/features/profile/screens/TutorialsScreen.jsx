@@ -57,8 +57,8 @@ export default function TutorialsScreen() {
                 <Text style={styles.cardTitle}>{tutorial.title}</Text>
                 <Text style={styles.cardDescription}>{tutorial.description}</Text>
                 <View style={styles.videoRow}>
-                  <Ionicons name={tutorial.videoUrl ? "logo-youtube" : "time-outline"} size={13} color={tutorial.accent} />
-                  <Text style={[styles.videoText, { color: tutorial.accent }]}>{tutorial.videoUrl ? "Watch tutorial" : "Video coming soon"}</Text>
+                  <Ionicons name={tutorial.hasVideo ? "play-circle-outline" : "time-outline"} size={13} color={tutorial.accent} />
+                  <Text style={[styles.videoText, { color: tutorial.accent }]}>{tutorial.hasVideo ? "Watch tutorial" : "Video coming soon"}</Text>
                 </View>
               </View>
               <View style={[styles.arrowBox, { backgroundColor: tutorial.background }]}>
@@ -69,7 +69,7 @@ export default function TutorialsScreen() {
 
           <View style={styles.note}>
             <Ionicons name="information-circle-outline" size={17} color="#64748B" />
-            <Text style={styles.noteText}>Tutorial content will be managed centrally in a future admin update, so video links can change without requiring an app update.</Text>
+            <Text style={styles.noteText}>Tutorial videos are managed centrally and play inside MarketPe. Published content can change without an app update.</Text>
           </View>
         </ScrollView>
       </View>

@@ -1,4 +1,5 @@
 const service = require("../services/profile.service");
+const referralService = require("../services/referral.service");
 const respond = (work) => async (req, res, next) => { try { res.json({ success: true, ...(await work(req)) }); } catch (error) { next(error); } };
 
 module.exports = {
@@ -8,6 +9,8 @@ module.exports = {
     demoPayouts: respond(async (req) => ({ ...(await service.getDemoPayouts(req.auth.sub)) })),
     notifications: respond(async (req) => ({ notifications: await service.listNotifications(req.auth.sub) })),
     tutorials: respond(async () => ({ tutorials: await service.listTutorials() })),
+    tutorialPlayback: respond(async (req) => ({ ...(await service.getTutorialPlayback(req.params.key)) })),
+    referrals: respond(async (req) => ({ referral: await referralService.getReferralSummary(req.auth.sub) })),
     markRead: respond(async (req) => { await service.markNotificationRead(req.auth.sub, req.params.notificationId); return {}; }),
     markAllRead: respond(async (req) => { await service.markAllNotificationsRead(req.auth.sub); return {}; }),
     notificationPreferences: respond(async (req) => ({ preferences: await service.getNotificationPreferences(req.auth.sub) })),

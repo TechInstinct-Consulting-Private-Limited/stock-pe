@@ -2,6 +2,7 @@ const router = require("express").Router();
 const { requireAuth } = require("../middleware/auth");
 const { requireAdmin } = require("../middleware/adminAuth");
 const controller = require("../controllers/admin-contest.controller");
+const observability = require("../controllers/admin-observability.controller");
 const adminAccess = require("../controllers/admin-access.controller");
 
 router.use(requireAuth, requireAdmin());
@@ -12,6 +13,8 @@ router.post("/access/administrators", requireAdmin(["SUPER_ADMIN"]), adminAccess
 router.put("/access/administrators/:userId", requireAdmin(["SUPER_ADMIN"]), adminAccess.changeRole);
 router.delete("/access/administrators/:userId", requireAdmin(["SUPER_ADMIN"]), adminAccess.revoke);
 router.get("/dashboard/overview", controller.dashboardOverview);
+router.get("/observability/logs", requireAdmin(["SUPER_ADMIN"]), observability.list);
+router.get("/observability/summary", requireAdmin(["SUPER_ADMIN"]), observability.summary);
 router.get("/users", controller.listUsers);
 router.get("/wallets", controller.listWallets);
 router.get("/users/:userId/overview", controller.userOverview);
@@ -25,7 +28,9 @@ router.get("/notifications/metrics", controller.notificationMetrics);
 router.get("/notifications/templates", controller.notificationTemplates);
 router.post("/notifications/campaigns", controller.createNotificationCampaign);
 router.get("/tutorials", controller.listTutorials);
-router.put("/tutorials/:key", controller.updateTutorial);
+router.put("/tutorials/:key", requireAdmin(["SUPER_ADMIN"]), controller.updateTutorial);
+router.post("/tutorials/:key/video-upload", requireAdmin(["SUPER_ADMIN"]), controller.requestTutorialVideoUpload);
+router.post("/tutorials/:key/video-upload/complete", requireAdmin(["SUPER_ADMIN"]), controller.completeTutorialVideoUpload);
 router.get("/contests", controller.list);
 router.get("/contests/:publicId/details", controller.details);
 router.post("/contests", controller.create);

@@ -3,6 +3,7 @@ import {
   getProfileMe,
   getProfileNotifications,
   getProfileTutorials,
+  getProfileTutorialPlayback,
   getProfilePredictions,
   getProfileWinnings,
   getNotificationPreferences,
@@ -99,6 +100,10 @@ export function fetchNotifications() {
 
 export function fetchProfileTutorials() {
   return result(async () => (await getProfileTutorials()).tutorials || []);
+}
+
+export function fetchTutorialPlayback(key) {
+  return result(async () => getProfileTutorialPlayback(key));
 }
 
 export function readNotification(id) {

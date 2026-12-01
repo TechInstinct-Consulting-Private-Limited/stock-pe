@@ -379,6 +379,18 @@ export function getProfileTutorials() {
     });
 }
 
+export function getProfileTutorialPlayback(key) {
+    return authenticatedRequest(`/profile/tutorials/${encodeURIComponent(key)}/playback`, {
+        headers: { "Cache-Control": "no-store" },
+    });
+}
+
+export function getProfileReferrals() {
+    return authenticatedRequest("/profile/referrals", {
+        headers: { "Cache-Control": "no-store" },
+    });
+}
+
 export function getNotificationPreferences() {
     return authenticatedRequest("/profile/notifications/preferences", {
         headers: { "Cache-Control": "no-store" },

@@ -1,8 +1,10 @@
 import React from "react";
 import {
   ActivityIndicator,
+  Linking,
   ScrollView,
   StyleSheet,
+  Share,
   Text,
   TouchableOpacity,
   View,
@@ -14,9 +16,28 @@ import { useReferAndEarn } from "../hooks/useReferAndEarn";
 import ReferralCodeCard from "../components/ReferralCodeCard";
 import ReferralStepsCard from "../components/ReferralStepsCard";
 
+const REFERRAL_STEPS = [
+  { step: 1, title: "Share your invite code", desc: "Share your unique code with friends and trading groups.", icon: "share-social-outline" },
+  { step: 2, title: "Friend joins MarketPe", desc: "Their invitation is recorded once they complete account setup.", icon: "person-add-outline" },
+  { step: 3, title: "Track referral status", desc: "Qualified and rewarded referrals will appear here when the program is active.", icon: "gift-outline" },
+];
+
 export default function ReferEarnScreen() {
   const router = useRouter();
-  const { data, isLoading, copied, handleCopyCode } = useReferAndEarn();
+  const { data, isLoading, error } = useReferAndEarn();
+
+  const shareMessage = `Join me on MarketPe using my invite code: ${data.referralCode}${data.inviteUrl ? `\n${data.inviteUrl}` : ""}`;
+  const share = async () => {
+    if (!data.referralCode) return;
+    await Share.share({ message: shareMessage });
+  };
+  const shareTo = async (channel) => {
+    if (!data.referralCode) return;
+    const url = channel === "whatsapp"
+      ? `https://wa.me/?text=${encodeURIComponent(shareMessage)}`
+      : `https://t.me/share/url?url=${encodeURIComponent(data.inviteUrl || "https://marketpe.app")}&text=${encodeURIComponent(`Join MarketPe with my invite code: ${data.referralCode}`)}`;
+    await Linking.openURL(url);
+  };
 
   return (
     <SafeAreaView edges={["top", "bottom"]} style={styles.safeArea}>
@@ -48,9 +69,11 @@ export default function ReferEarnScreen() {
               {/* Main Code & Share Card */}
               <ReferralCodeCard
                 referralCode={data.referralCode}
-                copied={copied}
-                onCopyCode={handleCopyCode}
-                rewardPerReferral={data.rewardPerReferralInr}
+                onShare={share}
+                onShareWhatsApp={() => shareTo("whatsapp")}
+                onShareTelegram={() => shareTo("telegram")}
+                programActive={data.programActive}
+                programMessage={data.programMessage}
               />
 
               {/* Earnings Counter 2x2 Grid */}
@@ -58,7 +81,7 @@ export default function ReferEarnScreen() {
                 <View style={styles.statCol}>
                   <Text style={styles.statLabel}>TOTAL EARNED</Text>
                   <Text style={[styles.statVal, { color: "#00C987" }]}>
-                    ₹{data.totalBonusEarnedInr.toLocaleString("en-IN")}
+                    ₹{(Number(data.totalRewardedPaise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </Text>
                 </View>
                 <View style={styles.statDivider} />
@@ -68,37 +91,45 @@ export default function ReferEarnScreen() {
                 </View>
                 <View style={styles.statDivider} />
                 <View style={styles.statCol}>
-                  <Text style={styles.statLabel}>ACTIVE TRADERS</Text>
+                  <Text style={styles.statLabel}>QUALIFIED FRIENDS</Text>
                   <Text style={[styles.statVal, { color: "#6366F1" }]}>
-                    {data.activeTradersCount}
+                    {data.qualifiedReferralsCount}
                   </Text>
                 </View>
               </View>
 
               {/* Step By Step Instructions */}
-              <ReferralStepsCard steps={data.steps} />
+              <ReferralStepsCard steps={REFERRAL_STEPS} />
 
               {/* Friends Activity List */}
               <Text style={styles.sectionHeader}>INVITED FRIENDS</Text>
 
-              {data.friendsList.map((friend) => (
+              {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+              {data.friends.length === 0 ? (
+                <View style={styles.emptyCard}>
+                  <Ionicons name="people-outline" size={24} color="#94A3B8" />
+                  <Text style={styles.emptyTitle}>No invited friends yet</Text>
+                  <Text style={styles.emptyText}>Share your code to invite your first friend.</Text>
+                </View>
+              ) : data.friends.map((friend) => (
                 <View key={friend.id} style={styles.friendCard}>
                   <View style={styles.friendLeft}>
                     <View style={styles.avatarCircle}>
                       <Text style={styles.avatarText}>{friend.avatar}</Text>
                     </View>
                     <View>
-                      <Text style={styles.friendName}>{friend.name}</Text>
-                      <Text style={styles.friendDate}>Joined {friend.date}</Text>
+                      <Text style={styles.friendName}>{friend.displayName}</Text>
+                      <Text style={styles.friendDate}>Joined {new Date(friend.joinedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}</Text>
                     </View>
                   </View>
 
                   <View style={styles.friendRight}>
-                    <Text style={styles.bonusText}>+₹{friend.bonusInr}</Text>
+                    {Number(friend.rewardAmountPaise || 0) > 0 ? <Text style={styles.bonusText}>+₹{(Number(friend.rewardAmountPaise) / 100).toFixed(2)}</Text> : null}
                     <View
                       style={[
                         styles.statusBadge,
-                        friend.status === "COMPLETED"
+                        friend.status === "REWARDED"
                           ? styles.statusCompleted
                           : styles.statusPending,
                       ]}
@@ -106,12 +137,12 @@ export default function ReferEarnScreen() {
                       <Text
                         style={[
                           styles.statusText,
-                          friend.status === "COMPLETED"
+                          friend.status === "REWARDED"
                             ? styles.statusCompletedText
                             : styles.statusPendingText,
                         ]}
                       >
-                        {friend.status === "COMPLETED" ? "REWARDED" : "PENDING"}
+                        {friend.status === "REWARDED" ? "REWARDED" : friend.status === "QUALIFIED" ? "QUALIFIED" : "PENDING"}
                       </Text>
                     </View>
                   </View>
@@ -219,6 +250,31 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     borderWidth: 1,
     borderColor: "#EDF2F7",
+  },
+  emptyCard: {
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderColor: "#EDF2F7",
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 24,
+  },
+  emptyTitle: {
+    color: "#0F172A",
+    fontSize: 14,
+    fontWeight: "800",
+    marginTop: 8,
+  },
+  emptyText: {
+    color: "#64748B",
+    fontSize: 12,
+    marginTop: 4,
+    textAlign: "center",
+  },
+  errorText: {
+    color: "#B91C1C",
+    fontSize: 12,
+    marginBottom: 10,
   },
   friendLeft: {
     flexDirection: "row",

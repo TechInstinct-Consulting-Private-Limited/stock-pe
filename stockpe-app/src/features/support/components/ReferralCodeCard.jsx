@@ -4,9 +4,11 @@ import { Ionicons } from "@expo/vector-icons";
 
 export default function ReferralCodeCard({
   referralCode,
-  copied,
-  onCopyCode,
-  rewardPerReferral,
+  onShare,
+  onShareWhatsApp,
+  onShareTelegram,
+  programActive,
+  programMessage,
 }) {
   return (
     <View style={styles.card}>
@@ -15,9 +17,9 @@ export default function ReferralCodeCard({
           <Ionicons name="gift" size={24} color="#00C987" />
         </View>
         <View style={styles.topInfo}>
-          <Text style={styles.title}>INVITE & GET ₹{rewardPerReferral} EACH</Text>
+          <Text style={styles.title}>INVITE FRIENDS TO MARKETPE</Text>
           <Text style={styles.subtitle}>
-            Both you and your friend earn instant wallet rewards upon joining.
+            Share your unique code with friends and trading groups.
           </Text>
         </View>
       </View>
@@ -30,37 +32,41 @@ export default function ReferralCodeCard({
         </View>
 
         <TouchableOpacity
-          style={[styles.copyBtn, copied && styles.copyBtnSuccess]}
-          onPress={onCopyCode}
+          style={styles.copyBtn}
+          onPress={onShare}
           activeOpacity={0.8}
         >
           <Ionicons
-            name={copied ? "checkmark-circle" : "copy-outline"}
+            name="share-social-outline"
             size={16}
             color="#FFFFFF"
           />
           <Text style={styles.copyBtnText}>
-            {copied ? "COPIED!" : "COPY CODE"}
+            SHARE CODE
           </Text>
         </TouchableOpacity>
       </View>
 
       {/* Social Share Pills */}
       <View style={styles.shareRow}>
-        <TouchableOpacity style={styles.whatsappBtn} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.whatsappBtn} onPress={onShareWhatsApp} activeOpacity={0.8}>
           <Ionicons name="logo-whatsapp" size={18} color="#FFFFFF" />
           <Text style={styles.shareBtnText}>WhatsApp</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.telegramBtn} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.telegramBtn} onPress={onShareTelegram} activeOpacity={0.8}>
           <Ionicons name="paper-plane" size={16} color="#FFFFFF" />
           <Text style={styles.shareBtnText}>Telegram</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.moreShareBtn} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.moreShareBtn} onPress={onShare} activeOpacity={0.8}>
           <Ionicons name="share-social" size={16} color="#0F172A" />
           <Text style={styles.moreShareText}>Share</Text>
         </TouchableOpacity>
+      </View>
+      <View style={[styles.programNotice, programActive ? styles.programActive : null]}>
+        <Ionicons name={programActive ? "checkmark-circle" : "information-circle"} size={15} color={programActive ? "#6EE7B7" : "#CBD5E1"} />
+        <Text style={styles.programNoticeText}>{programMessage}</Text>
       </View>
     </View>
   );
@@ -144,9 +150,6 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 10,
   },
-  copyBtnSuccess: {
-    backgroundColor: "#059669",
-  },
   copyBtnText: {
     color: "#FFFFFF",
     fontSize: 11.5,
@@ -196,5 +199,20 @@ const styles = StyleSheet.create({
     color: "#0F172A",
     fontSize: 12,
     fontWeight: "800",
+  },
+  programNotice: {
+    flexDirection: "row",
+    gap: 6,
+    alignItems: "flex-start",
+    marginTop: 14,
+  },
+  programActive: {
+    opacity: 1,
+  },
+  programNoticeText: {
+    flex: 1,
+    color: "#CBD5E1",
+    fontSize: 10.5,
+    lineHeight: 15,
   },
 });

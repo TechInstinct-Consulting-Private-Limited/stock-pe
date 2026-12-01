@@ -71,6 +71,9 @@ async function listNotifications(userId) {
 async function listTutorials() {
     return tutorials.listPublishedTutorials();
 }
+async function getTutorialPlayback(key) {
+    return tutorials.getPlayback({ key });
+}
 
 async function markNotificationRead(userId, notificationId) {
     const result = await pool.query(`UPDATE profile_notifications SET read_at=COALESCE(read_at, NOW()) WHERE id=$1 AND user_id=$2 RETURNING id`, [notificationId, userId]);
@@ -96,4 +99,4 @@ async function updateNotificationPreferences(userId, input = {}) {
     return result.rows[0];
 }
 
-module.exports = { getDemoPayouts, getMe, getPredictions, getWinnings, getNotificationPreferences, listNotifications, listTutorials, markNotificationRead, markAllNotificationsRead, registerPushToken, updateNotificationPreferences };
+module.exports = { getDemoPayouts, getMe, getPredictions, getWinnings, getNotificationPreferences, listNotifications, listTutorials, getTutorialPlayback, markNotificationRead, markAllNotificationsRead, registerPushToken, updateNotificationPreferences };
