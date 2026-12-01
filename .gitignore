@@ -2,3 +2,17 @@
 stockpe-app/.env
 # Admin panel is maintained in the separate stock-pe-admin repository.
 stockpe-admin/
+# Separate working repositories and Git worktrees are never part of this repository.
+marketpe-website/
+.worktrees/
+
+# Local analysis, Android build inspection and MobSF scan artifacts.
+tmp/
+stockpe-app/dist-*/
+stockpe-app/build-inspect/
+stockpe-app/*.apk
+stockpe-app/*.aab
+
+# Local backup and editor recovery artifacts.
+*.bak
+*-backup.*
