@@ -1,3 +1,5 @@
+const { logProviderCall } = require("../../api-observability.service");
+
 class SandboxDigiLockerProvider {
     constructor({ env = process.env, fetchImpl = global.fetch } = {}) {
         this.name = "sandbox_digilocker";
@@ -16,12 +18,22 @@ class SandboxDigiLockerProvider {
         }
     }
 
-    async request(url, options) {
-        const response = await this.fetch(url, options);
-        const text = await response.text();
-        let body = null;
-        try { body = text ? JSON.parse(text) : null; } catch { body = null; }
-        return { response, body };
+    async request(url, options, operation = "request") {
+        const startedAt = Date.now();
+        let response;
+        let failure = null;
+        try {
+            response = await this.fetch(url, options);
+            const text = await response.text();
+            let body = null;
+            try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+            return { response, body };
+        } catch (error) {
+            failure = error;
+            throw error;
+        } finally {
+            void logProviderCall({ provider: "SANDBOX_DIGILOCKER", operation, method: options?.method || "GET", startedAt, statusCode: response?.status, error: failure });
+        }
     }
 
     static responseMessage(body, fallback) {
@@ -39,7 +51,7 @@ class SandboxDigiLockerProvider {
                 "x-api-secret": this.apiSecret,
                 "x-api-version": "1.0",
             },
-        });
+        }, "authenticate");
         const token = body?.data?.access_token || body?.access_token;
         if (!response.ok || body?.code !== 200 || !token) throw new Error("Sandbox DigiLocker authentication failed");
 
@@ -60,7 +72,7 @@ class SandboxDigiLockerProvider {
                 "x-api-version": "1.0.0",
                 ...options.headers,
             },
-        });
+        }, options.operation || "authorized_request");
     }
 
     async initiateSession({ redirectUrl }) {
@@ -76,6 +88,7 @@ class SandboxDigiLockerProvider {
                 options: { verification_method: ["aadhaar"], pinless: true, usernameless: true },
                 consent_expiry: Date.now() + (2 * 60 * 60 * 1000),
             }),
+            operation: "sessions.initiate",
         });
         const data = body?.data;
         if (!response.ok || body?.code !== 200 || !data?.session_id || !data?.authorization_url) {
@@ -85,7 +98,7 @@ class SandboxDigiLockerProvider {
     }
 
     async getSessionStatus({ sessionId }) {
-        const { response, body } = await this.authorizedRequest(`/kyc/digilocker/sessions/${encodeURIComponent(sessionId)}/status`, { method: "GET" });
+        const { response, body } = await this.authorizedRequest(`/kyc/digilocker/sessions/${encodeURIComponent(sessionId)}/status`, { method: "GET", operation: "sessions.status" });
         if (!response.ok || body?.code !== 200 || !body?.data?.status) {
             return { accepted: false, reason: SandboxDigiLockerProvider.responseMessage(body, "Could not check DigiLocker verification") };
         }
@@ -93,7 +106,7 @@ class SandboxDigiLockerProvider {
     }
 
     async getUserProfile({ sessionId }) {
-        const { response, body } = await this.authorizedRequest(`/kyc/digilocker/sessions/${encodeURIComponent(sessionId)}/user/profile`, { method: "GET" });
+        const { response, body } = await this.authorizedRequest(`/kyc/digilocker/sessions/${encodeURIComponent(sessionId)}/user/profile`, { method: "GET", operation: "sessions.profile" });
         const data = body?.data;
         if (!response.ok || body?.code !== 200 || !data?.name) {
             return { accepted: false, reason: SandboxDigiLockerProvider.responseMessage(body, "Could not retrieve DigiLocker profile") };

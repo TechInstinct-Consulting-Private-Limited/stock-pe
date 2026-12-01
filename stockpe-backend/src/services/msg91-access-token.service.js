@@ -1,4 +1,4 @@
-const MSG91_VERIFY_ACCESS_TOKEN_URL = "https://control.msg91.com/api/v5/widget/verifyAccessToken";
+const MSG91_VERIFY_ACCESS_TOKEN_URL = "https://api.msg91.com/api/v5/widget/verifyAccessToken";
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 function operationalError(statusCode, message) {
@@ -13,7 +13,10 @@ function normalizeIndianMobile(value) {
 }
 
 function readConfiguration(env) {
-    const authKey = String(env.MSG91_AUTH_KEY || env.MSG91_AUTHKEY || env.MSG91_TOKEN_AUTH || "").trim();
+    // MSG91's Widget access-token endpoint requires the account AuthKey. The
+    // widget TokenAuth value can send/verify an OTP, but must never be reused
+    // here as an AuthKey.
+    const authKey = String(env.MSG91_AUTH_KEY || env.MSG91_AUTHKEY || "").trim();
     if (!authKey) {
         throw operationalError(503, "Mobile verification is not configured. Please try again later.");
     }
@@ -58,9 +61,9 @@ class Msg91AccessTokenService {
                 headers: {
                     Accept: "application/json",
                     "Content-Type": "application/json",
+                    authkey: this.config.authKey,
                 },
                 body: JSON.stringify({
-                    authkey: this.config.authKey,
                     "access-token": accessToken,
                 }),
                 signal: controller.signal,
@@ -78,6 +81,14 @@ class Msg91AccessTokenService {
         const verifiedMobile = normalizeIndianMobile(body?.message);
 
         if (!response.ok || body?.type !== "success" || !verifiedMobile) {
+            // Keep provider diagnostics useful without ever logging an OTP,
+            // access token, AuthKey, or verified mobile number.
+            console.warn("[MSG91 AccessToken verification rejected]", {
+                httpStatus: response.status,
+                providerType: typeof body?.type === "string" ? body.type : "unknown",
+                providerCode: body?.code == null ? null : String(body.code),
+                hasProviderMessage: Boolean(body?.message),
+            });
             throw operationalError(401, "Mobile verification could not be confirmed. Please request a new OTP.");
         }
 

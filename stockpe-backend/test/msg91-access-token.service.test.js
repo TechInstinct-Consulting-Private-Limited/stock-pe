@@ -27,8 +27,8 @@ test("confirms an MSG91 token only when its verified mobile matches the account"
 
     assert.equal(result.verifiedMobile, "9960929067");
     assert.equal(request.url, MSG91_VERIFY_ACCESS_TOKEN_URL);
+    assert.equal(request.options.headers.authkey, "test-key");
     assert.deepEqual(JSON.parse(request.options.body), {
-        authkey: "test-key",
         "access-token": "verified-widget-token",
     });
 });

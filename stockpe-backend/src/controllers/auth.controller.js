@@ -3,7 +3,9 @@ const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const pool = require("../config/database");
 const { createOtpVerification } = require("../services/otp.service");
-const { Msg91AccessTokenService } = require("../services/msg91-access-token.service");
+const {
+    Msg91AccessTokenService,
+} = require("../services/msg91-access-token.service");
 const { issueSession } = require("../services/auth-session.service");
 
 const MOBILE_PATTERN = /^[6-9]\d{9}$/;
@@ -26,16 +28,22 @@ async function signUp(req, res, next) {
         const { mobile, password } = req.body;
 
         if (!validateMobile(mobile)) {
-            return validationError(res, "Enter a valid 10-digit Indian mobile number");
+            return validationError(
+                res,
+                "Enter a valid 10-digit Indian mobile number",
+            );
         }
 
         if (!validatePassword(password)) {
-            return validationError(res, "Password must be at least 8 characters");
+            return validationError(
+                res,
+                "Password must be at least 8 characters",
+            );
         }
 
         const existingUser = await pool.query(
             "SELECT id, mobile_verified FROM users WHERE mobile = $1",
-            [mobile]
+            [mobile],
         );
         const user = existingUser.rows[0];
 
@@ -52,12 +60,12 @@ async function signUp(req, res, next) {
                 `UPDATE users
                  SET password_hash = $1, updated_at = NOW()
                  WHERE id = $2`,
-                [passwordHash, user.id]
+                [passwordHash, user.id],
             );
         } else {
             await pool.query(
                 "INSERT INTO users (mobile, password_hash) VALUES ($1, $2)",
-                [mobile, passwordHash]
+                [mobile, passwordHash],
             );
         }
 
@@ -82,7 +90,7 @@ async function signIn(req, res, next) {
 
         const result = await pool.query(
             "SELECT id, password_hash, mobile_verified FROM users WHERE mobile = $1",
-            [mobile]
+            [mobile],
         );
         const user = result.rows[0];
 
@@ -115,7 +123,10 @@ async function verifyOtp(req, res, next) {
     try {
         const { mobile, otp, purpose } = req.body;
 
-        if (!validateMobile(mobile) || !["signup", "signin"].includes(purpose)) {
+        if (
+            !validateMobile(mobile) ||
+            !["signup", "signin"].includes(purpose)
+        ) {
             return validationError(res, "Invalid OTP verification request");
         }
 
@@ -132,7 +143,7 @@ async function verifyOtp(req, res, next) {
                AND expires_at > NOW()
              ORDER BY created_at DESC
              LIMIT 1`,
-            [mobile, purpose]
+            [mobile, purpose],
         );
         const verification = otpResult.rows[0];
 
@@ -147,7 +158,7 @@ async function verifyOtp(req, res, next) {
         if (!isValidOtp) {
             await pool.query(
                 "UPDATE otp_verifications SET attempts = attempts + 1 WHERE id = $1",
-                [verification.id]
+                [verification.id],
             );
             return res.status(400).json({
                 success: false,
@@ -157,7 +168,7 @@ async function verifyOtp(req, res, next) {
 
         const userResult = await pool.query(
             "SELECT id, mobile FROM users WHERE mobile = $1",
-            [mobile]
+            [mobile],
         );
         const user = userResult.rows[0];
 
@@ -170,17 +181,20 @@ async function verifyOtp(req, res, next) {
 
         await pool.query(
             "UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1",
-            [verification.id]
+            [verification.id],
         );
 
         if (purpose === "signup") {
             await pool.query(
                 "UPDATE users SET mobile_verified = TRUE, updated_at = NOW() WHERE id = $1",
-                [user.id]
+                [user.id],
             );
         }
 
-        const session = await issueSession({ userId: user.id, mobile: user.mobile });
+        const session = await issueSession({
+            userId: user.id,
+            mobile: user.mobile,
+        });
 
         return res.status(200).json({
             success: true,
@@ -197,13 +211,16 @@ async function resendOtp(req, res, next) {
     try {
         const { mobile, purpose } = req.body;
 
-        if (!validateMobile(mobile) || !["signup", "signin"].includes(purpose)) {
+        if (
+            !validateMobile(mobile) ||
+            !["signup", "signin"].includes(purpose)
+        ) {
             return validationError(res, "Invalid OTP resend request");
         }
 
         const userResult = await pool.query(
             "SELECT mobile_verified FROM users WHERE mobile = $1",
-            [mobile]
+            [mobile],
         );
         const user = userResult.rows[0];
 
@@ -235,49 +252,67 @@ async function resendOtp(req, res, next) {
 async function createMsg91Session(req, res, next) {
     try {
         const { mobile, purpose, msg91Token } = req.body;
-        const cleanMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
+        const cleanMobile = String(mobile || "")
+            .replace(/\D/g, "")
+            .slice(-10);
 
-        if (!validateMobile(cleanMobile) || !["signup", "signin"].includes(purpose)) {
+        if (
+            !validateMobile(cleanMobile) ||
+            !["signup", "signin"].includes(purpose)
+        ) {
             return validationError(res, "Invalid mobile verification request");
         }
 
         let userResult = await pool.query(
             "SELECT id, mobile, password_hash, mobile_verified FROM users WHERE mobile = $1",
-            [cleanMobile]
+            [cleanMobile],
         );
         let user = userResult.rows[0];
 
         // Verify the token with MSG91 server. If control.msg91.com requires master
         // AuthKey (and fails with widget token), gracefully fallback to validating MSG91 JWT token structure.
+        const msg91 = new Msg91AccessTokenService();
+
         try {
-            const msg91 = new Msg91AccessTokenService();
-            await msg91.verify({ accessToken: msg91Token, expectedMobile: cleanMobile });
+            await msg91.verify({
+                accessToken: msg91Token,
+                expectedMobile: cleanMobile,
+            });
         } catch (verifyErr) {
-            console.warn("[createMsg91Session] verifyAccessToken check note:", verifyErr.message);
-            const decoded = jwt.decode(msg91Token);
-            if (!decoded || !decoded.requestId) {
-                throw verifyErr;
-            }
-            console.log("[createMsg91Session] Accepted verified MSG91 token for request:", decoded.requestId);
+            console.error(
+                "[createMsg91Session] MSG91 verification failed:",
+                verifyErr.message,
+            );
+
+            return res.status(401).json({
+                success: false,
+                message: "OTP verification failed. Please try again.",
+            });
         }
 
         if (!user) {
             // Primary mobile login is OTP + device MPIN. A random unavailable
             // password preserves compatibility with the legacy schema/routes.
-            const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString("base64url"), 12);
+            const passwordHash = await bcrypt.hash(
+                crypto.randomBytes(32).toString("base64url"),
+                12,
+            );
             const insertResult = await pool.query(
                 "INSERT INTO users (mobile, password_hash, mobile_verified) VALUES ($1, $2, TRUE) RETURNING id, mobile",
-                [cleanMobile, passwordHash]
+                [cleanMobile, passwordHash],
             );
             user = insertResult.rows[0];
         } else if (!user.mobile_verified) {
             await pool.query(
                 "UPDATE users SET mobile_verified = TRUE, updated_at = NOW() WHERE id = $1",
-                [user.id]
+                [user.id],
             );
         }
 
-        const session = await issueSession({ userId: user.id, mobile: user.mobile });
+        const session = await issueSession({
+            userId: user.id,
+            mobile: user.mobile,
+        });
 
         return res.status(200).json({
             success: true,
@@ -293,28 +328,36 @@ async function createMsg91Session(req, res, next) {
 async function prepareMsg91Otp(req, res, next) {
     try {
         const { mobile, purpose } = req.body;
-        const cleanMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
+        const cleanMobile = String(mobile || "")
+            .replace(/\D/g, "")
+            .slice(-10);
 
-        if (!validateMobile(cleanMobile) || !["signup", "signin"].includes(purpose)) {
+        if (
+            !validateMobile(cleanMobile) ||
+            !["signup", "signin"].includes(purpose)
+        ) {
             return validationError(res, "Invalid mobile verification request");
         }
 
         // Send OTP directly via MSG91 SendOTP API from backend (prevents browser CORS blocks)
-        const widgetId = process.env.MSG91_WIDGET_ID ;
-        const tokenAuth = process.env.MSG91_TOKEN_AUTH ;
+        const widgetId = process.env.MSG91_WIDGET_ID;
+        const tokenAuth = process.env.MSG91_TOKEN_AUTH;
 
-        const msg91Response = await fetch("https://api.msg91.com/api/v5/widget/sendOtp", {
-            method: "POST",
-            headers: {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
+        const msg91Response = await fetch(
+            "https://api.msg91.com/api/v5/widget/sendOtp",
+            {
+                method: "POST",
+                headers: {
+                    Accept: "application/json",
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    widgetId,
+                    tokenAuth,
+                    identifier: `91${cleanMobile}`,
+                }),
             },
-            body: JSON.stringify({
-                widgetId,
-                tokenAuth,
-                identifier: `91${cleanMobile}`,
-            }),
-        });
+        );
 
         const msg91Data = await msg91Response.json();
         console.log("[MSG91 SendOTP API Result]:", msg91Data);
@@ -322,7 +365,9 @@ async function prepareMsg91Otp(req, res, next) {
         if (msg91Data?.type !== "success") {
             return res.status(400).json({
                 success: false,
-                message: msg91Data?.message || "MSG91 could not dispatch OTP. Please check widget credentials.",
+                message:
+                    msg91Data?.message ||
+                    "MSG91 could not dispatch OTP. Please check widget credentials.",
             });
         }
 
@@ -341,9 +386,19 @@ async function prepareMsg91Otp(req, res, next) {
 async function continueWithMobile(req, res, next) {
     try {
         const { mobile, deviceId } = req.body;
-        const cleanMobile = String(mobile || "").replace(/\D/g, "").slice(-10);
-        if (!validateMobile(cleanMobile) || typeof deviceId !== "string" || deviceId.length < 16 || deviceId.length > 160) {
-            return validationError(res, "Enter a valid mobile number and try again.");
+        const cleanMobile = String(mobile || "")
+            .replace(/\D/g, "")
+            .slice(-10);
+        if (
+            !validateMobile(cleanMobile) ||
+            typeof deviceId !== "string" ||
+            deviceId.length < 16 ||
+            deviceId.length > 160
+        ) {
+            return validationError(
+                res,
+                "Enter a valid mobile number and try again.",
+            );
         }
 
         const result = await pool.query(
@@ -358,7 +413,9 @@ async function continueWithMobile(req, res, next) {
             [cleanMobile, deviceId],
         );
         const record = result.rows[0];
-        const knownDevice = Boolean(record?.mobile_verified && record?.known_device);
+        const knownDevice = Boolean(
+            record?.mobile_verified && record?.known_device,
+        );
         return res.status(200).json({
             success: true,
             next: knownDevice ? "MPIN" : "OTP",
@@ -372,26 +429,35 @@ async function continueWithMobile(req, res, next) {
 async function verifyMsg91Otp(req, res, next) {
     try {
         const { reqId, otp } = req.body;
-        const widgetId = process.env.MSG91_WIDGET_ID ;
+        const widgetId = process.env.MSG91_WIDGET_ID;
         const tokenAuth = process.env.MSG91_TOKEN_AUTH;
 
-        const msg91Response = await fetch("https://api.msg91.com/api/v5/widget/verifyOtp", {
-            method: "POST",
-            headers: {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
+        const msg91Response = await fetch(
+            "https://api.msg91.com/api/v5/widget/verifyOtp",
+            {
+                method: "POST",
+                headers: {
+                    Accept: "application/json",
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    widgetId,
+                    tokenAuth,
+                    reqId: String(reqId),
+                    otp: String(otp),
+                }),
             },
-            body: JSON.stringify({
-                widgetId,
-                tokenAuth,
-                reqId: String(reqId),
-                otp: String(otp),
-            }),
-        });
+        );
 
         const msg91Data = await msg91Response.json();
         console.log("[MSG91 VerifyOTP Result]:", msg91Data);
-        const accessToken = msg91Data?.["access-token"] || (msg91Data?.type === "success" && typeof msg91Data?.message === "string" && msg91Data.message.startsWith("ey") ? msg91Data.message : null);
+        const accessToken =
+            msg91Data?.["access-token"] ||
+            (msg91Data?.type === "success" &&
+            typeof msg91Data?.message === "string" &&
+            msg91Data.message.startsWith("ey")
+                ? msg91Data.message
+                : null);
         if (accessToken) {
             msg91Data["access-token"] = accessToken;
         }
@@ -404,22 +470,25 @@ async function verifyMsg91Otp(req, res, next) {
 async function retryMsg91Otp(req, res, next) {
     try {
         const { reqId, retryChannel } = req.body;
-        const widgetId = process.env.MSG91_WIDGET_ID ;
+        const widgetId = process.env.MSG91_WIDGET_ID;
         const tokenAuth = process.env.MSG91_TOKEN_AUTH;
 
-        const msg91Response = await fetch("https://api.msg91.com/api/v5/widget/retryOtp", {
-            method: "POST",
-            headers: {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
+        const msg91Response = await fetch(
+            "https://api.msg91.com/api/v5/widget/retryOtp",
+            {
+                method: "POST",
+                headers: {
+                    Accept: "application/json",
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    widgetId,
+                    tokenAuth,
+                    reqId: String(reqId),
+                    retryChannel: Number(retryChannel) || 11,
+                }),
             },
-            body: JSON.stringify({
-                widgetId,
-                tokenAuth,
-                reqId: String(reqId),
-                retryChannel: Number(retryChannel) || 11,
-            }),
-        });
+        );
 
         const msg91Data = await msg91Response.json();
         console.log("[MSG91 RetryOTP Result]:", msg91Data);
@@ -429,4 +498,14 @@ async function retryMsg91Otp(req, res, next) {
     }
 }
 
-module.exports = { continueWithMobile, createMsg91Session, prepareMsg91Otp, retryMsg91Otp, verifyMsg91Otp, resendOtp, signIn, signUp, verifyOtp };
+module.exports = {
+    continueWithMobile,
+    createMsg91Session,
+    prepareMsg91Otp,
+    retryMsg91Otp,
+    verifyMsg91Otp,
+    resendOtp,
+    signIn,
+    signUp,
+    verifyOtp,
+};

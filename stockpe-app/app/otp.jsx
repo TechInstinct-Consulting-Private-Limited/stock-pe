@@ -50,6 +50,7 @@ export default function OTP() {
     const [isVerifying, setIsVerifying] = useState(false);
     const [isVerified, setIsVerified] = useState(false);
     const [apiError, setApiError] = useState("");
+    const [verifiedMsg91AccessToken, setVerifiedMsg91AccessToken] = useState("");
 
 
     /* =========================================
@@ -168,17 +169,28 @@ export default function OTP() {
 
         try {
             if (isMsg91) {
-                if (!msg91RequestId) {
-                    throw new Error("This OTP session is unavailable. Please start again.");
-                }
+                let accessToken = verifiedMsg91AccessToken;
 
-                const verification = await verifyMsg91Otp(msg91RequestId, enteredOtp);
-                const accessToken = verification?.["access-token"] || (verification?.type === "success" && typeof verification?.message === "string" && verification.message.startsWith("ey") ? verification.message : null);
-                if (verification?.type !== "success" || !accessToken) {
-                    throw new Error(verification?.message || "OTP is invalid or expired. Please request a new OTP.");
+                // An OTP can be verified only once. If secure-session creation
+                // fails after MSG91 has issued its access token, retry the
+                // session step with that in-memory token instead of submitting
+                // the same OTP again and receiving "OTP already verified".
+                if (!accessToken) {
+                    if (!msg91RequestId) {
+                        throw new Error("This OTP session is unavailable. Please start again.");
+                    }
+
+                    const verification = await verifyMsg91Otp(msg91RequestId, enteredOtp);
+                    accessToken = verification?.["access-token"] || (verification?.type === "success" && typeof verification?.message === "string" && verification.message.startsWith("ey") ? verification.message : null);
+                    if (verification?.type !== "success" || !accessToken) {
+                        throw new Error(verification?.message || "OTP is invalid or expired. Please request a new OTP.");
+                    }
+
+                    setVerifiedMsg91AccessToken(accessToken);
                 }
 
                 await completeMsg91Authentication({ mobile, mode, accessToken });
+                setVerifiedMsg91AccessToken("");
                 setIsVerifying(false);
                 setIsVerified(true);
                 setTimeout(() => router.replace("/mpin-setup"), 500);
@@ -228,6 +240,7 @@ export default function OTP() {
                 }
                 if (retry?.message) setMsg91RequestId(String(retry.message));
                 setOtp(Array(OTP_LENGTH).fill(""));
+                setVerifiedMsg91AccessToken("");
                 setSeconds(10);
                 inputRefs.current[0]?.focus();
                 return;
@@ -560,7 +573,9 @@ export default function OTP() {
                             ) : (
                                 <>
                                     <Text style={styles.verifyText}>
-                                        VERIFY OTP
+                                        {isMsg91 && verifiedMsg91AccessToken
+                                            ? "RETRY SIGN-IN"
+                                            : "VERIFY OTP"}
                                     </Text>
 
                                     <Ionicons
