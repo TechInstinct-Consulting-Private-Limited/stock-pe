@@ -1,7 +1,10 @@
 const crypto = require("crypto");
 const pool = require("../config/database");
 const { createDigitalAssetProvider } = require("./digital-asset-providers");
-const { assertBalancedEntries, toAtomicUsdt } = require("./wallet-ledger.service");
+const {
+    assertBalancedEntries,
+    toAtomicUsdt,
+} = require("./wallet-ledger.service");
 
 const NETWORK = "TRC20";
 const ASSET = "USDT";
@@ -49,7 +52,7 @@ async function ensureLedgerAccount(client, { userId = null, accountType }) {
          VALUES ($1, $2, $3, $4)
          ON CONFLICT DO NOTHING
          RETURNING id`,
-        [userId, accountType, ASSET, NETWORK]
+        [userId, accountType, ASSET, NETWORK],
     );
 
     if (result.rowCount > 0) return result.rows[0].id;
@@ -58,7 +61,7 @@ async function ensureLedgerAccount(client, { userId = null, accountType }) {
         `SELECT id FROM wallet_ledger_accounts
          WHERE user_id IS NOT DISTINCT FROM $1
            AND account_type = $2 AND asset_symbol = $3 AND network = $4`,
-        [userId, accountType, ASSET, NETWORK]
+        [userId, accountType, ASSET, NETWORK],
     );
     return existing.rows[0].id;
 }
@@ -76,24 +79,22 @@ async function getAvailableBalance(client, userId) {
          WHERE account.user_id = $1
            AND account.account_type = 'USER_AVAILABLE'
            AND transaction.status = 'POSTED'`,
-        [userId]
+        [userId],
     );
     return result.rows[0].available_usdt;
 }
 
-async function postLedgerTransaction(client, {
-    referenceType,
-    referenceId,
-    idempotencyKey,
-    entries,
-}) {
+async function postLedgerTransaction(
+    client,
+    { referenceType, referenceId, idempotencyKey, entries },
+) {
     assertBalancedEntries(entries);
     const transaction = await client.query(
         `INSERT INTO wallet_ledger_transactions
             (reference_type, reference_id, idempotency_key)
          VALUES ($1, $2, $3)
          RETURNING id`,
-        [referenceType, referenceId, idempotencyKey]
+        [referenceType, referenceId, idempotencyKey],
     );
     const ledgerTransactionId = transaction.rows[0].id;
 
@@ -102,18 +103,40 @@ async function postLedgerTransaction(client, {
             `INSERT INTO wallet_ledger_entries
                 (ledger_transaction_id, ledger_account_id, direction, amount_usdt)
              VALUES ($1, $2, $3, $4)`,
-            [ledgerTransactionId, entry.ledgerAccountId, entry.direction, amountToDatabaseValue(entry.amountUsdt)]
+            [
+                ledgerTransactionId,
+                entry.ledgerAccountId,
+                entry.direction,
+                amountToDatabaseValue(entry.amountUsdt),
+            ],
         );
     }
     return ledgerTransactionId;
 }
 
-async function writeAuditLog(client, { userId = null, actorType, eventType, entityType, entityId, metadata = {} }) {
+async function writeAuditLog(
+    client,
+    {
+        userId = null,
+        actorType,
+        eventType,
+        entityType,
+        entityId,
+        metadata = {},
+    },
+) {
     await client.query(
         `INSERT INTO wallet_audit_logs
             (user_id, actor_type, event_type, entity_type, entity_id, metadata)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [userId, actorType, eventType, entityType, entityId, JSON.stringify(metadata)]
+        [
+            userId,
+            actorType,
+            eventType,
+            entityType,
+            entityId,
+            JSON.stringify(metadata),
+        ],
     );
 }
 
@@ -124,7 +147,7 @@ async function ensureMockDepositAddress({ userId }) {
          FROM deposit_addresses
          WHERE user_id = $1 AND provider_key = $2 AND status = 'ACTIVE'
          ORDER BY created_at DESC LIMIT 1`,
-        [userId, provider.key]
+        [userId, provider.key],
     );
     if (existing.rowCount > 0) return existing.rows[0];
 
@@ -134,7 +157,13 @@ async function ensureMockDepositAddress({ userId }) {
             (user_id, provider_key, provider_address_id, network, address)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id, provider_key, provider_address_id, address, network, status`,
-        [userId, provider.key, generated.providerAddressId, NETWORK, generated.address]
+        [
+            userId,
+            provider.key,
+            generated.providerAddressId,
+            NETWORK,
+            generated.address,
+        ],
     );
     return created.rows[0];
 }
@@ -156,9 +185,16 @@ async function simulateMockDeposit({ userId, amountUsdt }) {
                  required_confirmations, status)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, 'CONFIRMING')`,
             [
-                userId, depositAddress.id, provider.key, simulated.providerTransactionId,
-                simulated.txHash, NETWORK, ASSET, amount, REQUIRED_CONFIRMATIONS,
-            ]
+                userId,
+                depositAddress.id,
+                provider.key,
+                simulated.providerTransactionId,
+                simulated.txHash,
+                NETWORK,
+                ASSET,
+                amount,
+                REQUIRED_CONFIRMATIONS,
+            ],
         );
     });
 
@@ -175,29 +211,48 @@ async function simulateMockWithdrawal({ userId, amountUsdt, idempotencyKey }) {
     const amount = amountToDatabaseValue(amountUsdt);
     const safeIdempotencyKey = String(idempotencyKey || "").trim();
     if (safeIdempotencyKey.length < 16 || safeIdempotencyKey.length > 200) {
-        throw publicError(400, "A unique idempotency key of 16 to 200 characters is required");
+        throw publicError(
+            400,
+            "A unique idempotency key of 16 to 200 characters is required",
+        );
     }
 
     const created = await withTransaction(async (client) => {
         const prior = await client.query(
             `SELECT id, user_id, status, amount_usdt::TEXT AS amount_usdt, tx_hash
              FROM withdrawals WHERE idempotency_key = $1`,
-            [safeIdempotencyKey]
+            [safeIdempotencyKey],
         );
         if (prior.rowCount > 0) {
             if (prior.rows[0].user_id !== userId) {
-                throw publicError(409, "This idempotency key has already been used");
+                throw publicError(
+                    409,
+                    "This idempotency key has already been used",
+                );
             }
+
+            if (
+                toAtomicUsdt(prior.rows[0].amount_usdt) !== toAtomicUsdt(amount)
+            ) {
+                throw publicError(
+                    409,
+                    "This idempotency key was already used with a different amount",
+                );
+            }
+
             return { withdrawal: prior.rows[0], repeated: true };
         }
 
         const wallet = await client.query(
             `SELECT id, address FROM usdt_wallets
              WHERE user_id = $1 AND network = $2 LIMIT 1`,
-            [userId, NETWORK]
+            [userId, NETWORK],
         );
         if (wallet.rowCount === 0) {
-            throw publicError(409, "Link a TRC20 wallet before requesting a withdrawal");
+            throw publicError(
+                409,
+                "Link a TRC20 wallet before requesting a withdrawal",
+            );
         }
 
         const available = await getAvailableBalance(client, userId);
@@ -217,9 +272,16 @@ async function simulateMockWithdrawal({ userId, amountUsdt, idempotencyKey }) {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SUBMITTED', $9)
              RETURNING id, status, amount_usdt::TEXT AS amount_usdt, tx_hash`,
             [
-                userId, wallet.rows[0].id, provider.key, simulated.providerTransferId,
-                safeIdempotencyKey, NETWORK, ASSET, amount, simulated.txHash,
-            ]
+                userId,
+                wallet.rows[0].id,
+                provider.key,
+                simulated.providerTransferId,
+                safeIdempotencyKey,
+                NETWORK,
+                ASSET,
+                amount,
+                simulated.txHash,
+            ],
         );
         return { withdrawal: result.rows[0], simulated, repeated: false };
     });
@@ -245,7 +307,12 @@ async function processMockWebhook({ payload, signature }) {
              VALUES ($1, $2, $3, $4, TRUE)
              ON CONFLICT (provider_key, provider_event_id) DO NOTHING
              RETURNING id`,
-            [provider.key, payload.eventId, payload.type, JSON.stringify(payload)]
+            [
+                provider.key,
+                payload.eventId,
+                payload.type,
+                JSON.stringify(payload),
+            ],
         );
         if (eventResult.rowCount === 0) {
             return { alreadyProcessed: true };
@@ -263,7 +330,7 @@ async function processMockWebhook({ payload, signature }) {
         await client.query(
             `UPDATE provider_webhook_events SET processed_at = NOW()
              WHERE id = $1`,
-            [eventResult.rows[0].id]
+            [eventResult.rows[0].id],
         );
         return { alreadyProcessed: false, ...result };
     });
@@ -277,18 +344,23 @@ async function confirmDeposit(client, provider, payload) {
          JOIN deposit_addresses address ON address.id = deposit.deposit_address_id
          WHERE deposit.provider_key = $1 AND deposit.provider_transaction_id = $2
          FOR UPDATE`,
-        [provider.key, payload.data.providerTransactionId]
+        [provider.key, payload.data.providerTransactionId],
     );
-    if (deposit.rowCount === 0) throw publicError(404, "Mock deposit was not found");
+    if (deposit.rowCount === 0)
+        throw publicError(404, "Mock deposit was not found");
 
     const row = deposit.rows[0];
     if (row.status === "CREDITED") return { deposit: row };
     if (
-        row.address !== payload.data.address
-        || toAtomicUsdt(row.amount_usdt) !== toAtomicUsdt(payload.data.amountUsdt)
-        || payload.network !== NETWORK
+        row.address !== payload.data.address ||
+        toAtomicUsdt(row.amount_usdt) !==
+            toAtomicUsdt(payload.data.amountUsdt) ||
+        payload.network !== NETWORK
     ) {
-        throw publicError(400, "Mock deposit webhook does not match the expected transaction");
+        throw publicError(
+            400,
+            "Mock deposit webhook does not match the expected transaction",
+        );
     }
 
     const userAvailable = await ensureLedgerAccount(client, {
@@ -303,8 +375,16 @@ async function confirmDeposit(client, provider, payload) {
         referenceId: row.id,
         idempotencyKey: `mock-deposit:${row.id}`,
         entries: [
-            { ledgerAccountId: clearing, direction: "DEBIT", amountUsdt: row.amount_usdt },
-            { ledgerAccountId: userAvailable, direction: "CREDIT", amountUsdt: row.amount_usdt },
+            {
+                ledgerAccountId: clearing,
+                direction: "DEBIT",
+                amountUsdt: row.amount_usdt,
+            },
+            {
+                ledgerAccountId: userAvailable,
+                direction: "CREDIT",
+                amountUsdt: row.amount_usdt,
+            },
         ],
     });
     const updated = await client.query(
@@ -313,7 +393,7 @@ async function confirmDeposit(client, provider, payload) {
              credited_at = NOW(), credited_ledger_transaction_id = $2
          WHERE id = $3
          RETURNING id, status, amount_usdt::TEXT AS amount_usdt, tx_hash, confirmations`,
-        [REQUIRED_CONFIRMATIONS, ledgerTransactionId, row.id]
+        [REQUIRED_CONFIRMATIONS, ledgerTransactionId, row.id],
     );
     await writeAuditLog(client, {
         userId: row.user_id,
@@ -332,12 +412,15 @@ async function completeWithdrawal(client, provider, payload) {
          FROM withdrawals
          WHERE provider_key = $1 AND provider_transfer_id = $2
          FOR UPDATE`,
-        [provider.key, payload.data.providerTransferId]
+        [provider.key, payload.data.providerTransferId],
     );
-    if (withdrawal.rowCount === 0) throw publicError(404, "Mock withdrawal was not found");
+    if (withdrawal.rowCount === 0)
+        throw publicError(404, "Mock withdrawal was not found");
     const row = withdrawal.rows[0];
     if (row.status === "COMPLETED") return { withdrawal: row };
-    if (toAtomicUsdt(row.amount_usdt) !== toAtomicUsdt(payload.data.amountUsdt)) {
+    if (
+        toAtomicUsdt(row.amount_usdt) !== toAtomicUsdt(payload.data.amountUsdt)
+    ) {
         throw publicError(400, "Mock withdrawal webhook amount does not match");
     }
 
@@ -353,8 +436,16 @@ async function completeWithdrawal(client, provider, payload) {
         referenceId: row.id,
         idempotencyKey: `mock-withdrawal:${row.id}`,
         entries: [
-            { ledgerAccountId: userAvailable, direction: "DEBIT", amountUsdt: row.amount_usdt },
-            { ledgerAccountId: clearing, direction: "CREDIT", amountUsdt: row.amount_usdt },
+            {
+                ledgerAccountId: userAvailable,
+                direction: "DEBIT",
+                amountUsdt: row.amount_usdt,
+            },
+            {
+                ledgerAccountId: clearing,
+                direction: "CREDIT",
+                amountUsdt: row.amount_usdt,
+            },
         ],
     });
     const updated = await client.query(
@@ -363,7 +454,7 @@ async function completeWithdrawal(client, provider, payload) {
              completed_ledger_transaction_id = $1, tx_hash = $2
          WHERE id = $3
          RETURNING id, status, amount_usdt::TEXT AS amount_usdt, tx_hash`,
-        [ledgerTransactionId, payload.data.txHash, row.id]
+        [ledgerTransactionId, payload.data.txHash, row.id],
     );
     await writeAuditLog(client, {
         userId: row.user_id,
@@ -385,17 +476,17 @@ async function getPaymentSummary({ userId }) {
             `SELECT address, network, status, created_at
              FROM deposit_addresses WHERE user_id = $1 AND status = 'ACTIVE'
              ORDER BY created_at DESC LIMIT 1`,
-            [userId]
+            [userId],
         );
         const deposits = await client.query(
             `SELECT id, amount_usdt::TEXT AS amount_usdt, status, tx_hash, detected_at
              FROM deposits WHERE user_id = $1 ORDER BY detected_at DESC LIMIT 10`,
-            [userId]
+            [userId],
         );
         const withdrawals = await client.query(
             `SELECT id, amount_usdt::TEXT AS amount_usdt, status, tx_hash, requested_at
              FROM withdrawals WHERE user_id = $1 ORDER BY requested_at DESC LIMIT 10`,
-            [userId]
+            [userId],
         );
         const demoPayouts = await client.query(
             `SELECT payout.id, payout.amount_usdt::TEXT AS amount_usdt, payout.status,
@@ -403,7 +494,7 @@ async function getPaymentSummary({ userId }) {
              FROM demo_contest_test_payouts payout
              JOIN demo_dashboard_contests contest ON contest.id = payout.contest_id
              WHERE payout.user_id = $1 ORDER BY payout.created_at DESC LIMIT 10`,
-            [userId]
+            [userId],
         );
         return {
             environment: "mock",
