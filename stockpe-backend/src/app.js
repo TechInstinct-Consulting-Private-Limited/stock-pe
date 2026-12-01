@@ -14,6 +14,7 @@ const adminContestRoutes = require("./routes/admin-contest.routes");
 const marketRoutes = require("./routes/market.routes");
 const profileRoutes = require("./routes/profile.routes");
 const leaderboardRoutes = require("./routes/leaderboard.routes");
+const { apiRequestLogger } = require("./services/api-observability.service");
 const {
     errorHandler,
     notFoundHandler,
@@ -28,6 +29,8 @@ app.use(cors());
 app.use(express.json());
 
 app.use(express.urlencoded({ extended: true }));
+
+app.use("/api", apiRequestLogger);
 
 app.use(morgan("dev"));
 
