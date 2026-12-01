@@ -1,7 +1,20 @@
 const crypto = require("crypto");
-const pool = require("../config/database");
 
 const SENSITIVE_KEY = /(token|secret|password|otp|authorization|aadhaar|pan|wallet|mobile|phone)/i;
+
+// Provider modules are also used by isolated unit tests. Loading the database
+// at module import time would make those tests require database settings even
+// though no observability record is being persisted. Production operations
+// still load the same validated pool when a database operation is requested.
+function getPool() {
+    return require("../config/database");
+}
+
+function isObservabilityEnabled(env = process.env) {
+    return env.OBSERVABILITY_LOGGING_ENABLED !== "false"
+        && env.NODE_ENV !== "test"
+        && !env.NODE_TEST_CONTEXT;
+}
 
 function truncate(value, max = 240) {
     return String(value || "").replace(/[\r\n]+/g, " ").slice(0, max) || null;
@@ -24,7 +37,7 @@ function errorDetails(error) {
 }
 
 async function record(entry) {
-    if (process.env.OBSERVABILITY_LOGGING_ENABLED === "false") return;
+    if (!isObservabilityEnabled()) return;
     const payload = {
         source: entry.source,
         provider: truncate(entry.provider, 64) || "UNKNOWN",
@@ -41,7 +54,7 @@ async function record(entry) {
         metadata: sanitizeMetadata(entry.metadata),
     };
     try {
-        await pool.query(
+        await getPool().query(
             `INSERT INTO api_provider_logs
              (source, provider, operation, method, status_code, outcome, duration_ms, correlation_id, user_id, client_fingerprint, error_code, error_message, metadata)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
@@ -96,7 +109,7 @@ async function listLogs({ provider, source, outcome, limit = 100 }) {
     if (source && source !== "ALL") { values.push(source); clauses.push(`source = $${values.length}`); }
     if (outcome && outcome !== "ALL") { values.push(outcome); clauses.push(`outcome = $${values.length}`); }
     values.push(Math.min(Math.max(Number(limit) || 100, 1), 250));
-    const result = await pool.query(
+    const result = await getPool().query(
         `SELECT id, source, provider, operation, method, status_code, outcome, duration_ms, correlation_id, error_code, error_message, metadata, created_at
          FROM api_provider_logs ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
          ORDER BY created_at DESC LIMIT $${values.length}`,
@@ -106,7 +119,7 @@ async function listLogs({ provider, source, outcome, limit = 100 }) {
 }
 
 async function getSummary() {
-    const result = await pool.query(`
+    const result = await getPool().query(`
         SELECT provider, outcome, COUNT(*)::int AS count,
                ROUND(AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL))::int AS avg_duration_ms
         FROM api_provider_logs
@@ -117,4 +130,4 @@ async function getSummary() {
     return result.rows;
 }
 
-module.exports = { apiRequestLogger, errorDetails, getSummary, listLogs, logProviderCall, record };
+module.exports = { apiRequestLogger, errorDetails, getSummary, isObservabilityEnabled, listLogs, logProviderCall, record };

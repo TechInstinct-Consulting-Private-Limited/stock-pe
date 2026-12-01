@@ -1,7 +1,9 @@
+
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
+
 const healthRoutes = require("./routes/health.routes");
 const authRoutes = require("./routes/auth.routes");
 const kycRoutes = require("./routes/kyc.routes");
@@ -14,7 +16,11 @@ const adminContestRoutes = require("./routes/admin-contest.routes");
 const marketRoutes = require("./routes/market.routes");
 const profileRoutes = require("./routes/profile.routes");
 const leaderboardRoutes = require("./routes/leaderboard.routes");
+
+const webRoutes = require("./web/routes");
+
 const { apiRequestLogger } = require("./services/api-observability.service");
+
 const {
     errorHandler,
     notFoundHandler,
@@ -24,16 +30,31 @@ const app = express();
 
 app.use(helmet());
 
+// Dedicated Web API pipeline. The Web frontend communicates through its
+// same-origin BFF, so it must not inherit the legacy public CORS policy.
+// Keep this before the legacy middleware below to avoid changing Mobile/Admin
+// API compatibility.
+app.use(
+    "/api/web/v1",
+    apiRequestLogger,
+    morgan("dev"),
+    webRoutes
+);
+
+// Existing Mobile and Admin cross-origin behavior.
 app.use(cors());
 
+// Existing API request body parsing
 app.use(express.json());
 
 app.use(express.urlencoded({ extended: true }));
 
+// Existing API observability
 app.use("/api", apiRequestLogger);
 
 app.use(morgan("dev"));
 
+// Existing Mobile and Admin APIs
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/kyc", kycRoutes);
@@ -47,6 +68,7 @@ app.use("/api/market", marketRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/leaders", leaderboardRoutes);
 
+// Existing global error handling
 app.use(notFoundHandler);
 app.use(errorHandler);
 
