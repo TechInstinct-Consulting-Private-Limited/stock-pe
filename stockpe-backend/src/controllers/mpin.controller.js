@@ -8,8 +8,15 @@ const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_MINUTES = Number(process.env.MPIN_LOCK_MINUTES || 15);
 
 function assertDeviceId(deviceId) {
-    if (typeof deviceId !== "string" || !DEVICE_ID_PATTERN.test(deviceId)) {
-        throw operationalError(400, "This device could not be verified. Please sign in again.");
+    if (
+        typeof deviceId !== "string" ||
+        !DEVICE_ID_PATTERN.test(deviceId) ||
+        deviceId.startsWith("web:")
+    ) {
+        throw operationalError(
+            400,
+            "This device could not be verified. Please sign in again."
+        );
     }
 }
 

@@ -12,6 +12,7 @@ const webErrorHandler = require("../middleware/error-handler.middleware");
 // Web API routes
 const healthRoutes = require("./health.routes");
 const platformRoutes = require("./platform.routes");
+const authRoutes = require("./auth.routes");
 
 const router = express.Router();
 
@@ -32,6 +33,7 @@ router.use(
 // Public Web API endpoints
 router.use("/health", healthRoutes);
 router.use("/platform", platformRoutes);
+router.use("/auth", authRoutes);
 
 // Future Web API endpoints
 // Authentication

@@ -25,7 +25,9 @@ const platformConfig = Object.freeze({
     }),
 
     features: Object.freeze({
-        webAuthentication: false,
+       webAuthentication:
+    process.env.NODE_ENV === "development" &&
+    process.env.WEB_AUTH_ENABLED === "true",
         practiceContests: false,
         realContests: false,
         deposits: false,

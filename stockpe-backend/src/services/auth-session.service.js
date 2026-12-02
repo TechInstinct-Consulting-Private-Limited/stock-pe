@@ -40,7 +40,10 @@ function createRefreshToken() {
     return crypto.randomBytes(48).toString("base64url");
 }
 
-async function issueSession({ userId, mobile, deviceId = null }) {
+async function issueSession(
+    { userId, mobile, deviceId = null },
+    client = pool
+) {
     const tokenJti = crypto.randomUUID();
     const token = jwt.sign(
         { sub: userId, mobile, jti: tokenJti },
@@ -51,8 +54,8 @@ async function issueSession({ userId, mobile, deviceId = null }) {
     const refreshToken = createRefreshToken();
     const refreshExpiresAt = new Date(Date.now() + refreshTokenDurationMs());
 
-    await pool.query(
-        `INSERT INTO sessions (
+await client.query(
+    `INSERT INTO sessions (
             user_id, token_jti, expires_at, refresh_token_hash, refresh_expires_at, device_id, refreshed_at
          ) VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
         [
@@ -69,9 +72,18 @@ async function issueSession({ userId, mobile, deviceId = null }) {
 }
 
 async function refreshSession({ refreshToken, deviceId }) {
-    if (typeof refreshToken !== "string" || !refreshToken || typeof deviceId !== "string" || !deviceId) {
-        throw operationalError(401, "Your session has expired. Please sign in again.");
-    }
+if (
+    typeof refreshToken !== "string" ||
+    !refreshToken ||
+    typeof deviceId !== "string" ||
+    !deviceId ||
+    deviceId.startsWith("web:")
+) {
+    throw operationalError(
+        401,
+        "Your session has expired. Please sign in again."
+    );
+}
 
     const sessionResult = await pool.query(
         `SELECT session.id, session.user_id, app_user.mobile
@@ -123,9 +135,19 @@ async function refreshAdminSession({ refreshToken }) {
 
 async function requireActiveSession(tokenJti) {
     const result = await pool.query(
-        "SELECT id FROM sessions WHERE token_jti = $1 AND revoked_at IS NULL AND expires_at > NOW() LIMIT 1",
-        [tokenJti],
+        `SELECT id
+         FROM sessions
+         WHERE token_jti = $1
+           AND revoked_at IS NULL
+           AND expires_at > NOW()
+           AND (
+               device_id IS NULL
+               OR device_id NOT LIKE 'web:%'
+           )
+         LIMIT 1`,
+        [tokenJti]
     );
+
     return Boolean(result.rowCount);
 }
 

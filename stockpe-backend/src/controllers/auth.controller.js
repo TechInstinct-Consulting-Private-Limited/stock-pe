@@ -393,7 +393,8 @@ async function continueWithMobile(req, res, next) {
             !validateMobile(cleanMobile) ||
             typeof deviceId !== "string" ||
             deviceId.length < 16 ||
-            deviceId.length > 160
+            deviceId.length > 160 ||
+            deviceId.startsWith("web:")
         ) {
             return validationError(
                 res,

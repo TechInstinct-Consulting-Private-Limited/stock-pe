@@ -23,12 +23,15 @@ function webErrorHandler(err, req, res, next) {
 
         if (
             err.statusCode === 503 &&
-            [
-                "MODE_DISABLED",
-                "FEATURE_DISABLED",
-                "SERVICE_UNAVAILABLE",
-                "MARKET_DATA_UNAVAILABLE",
-            ].includes(err.code)
+                [
+                    "MODE_DISABLED",
+                    "FEATURE_DISABLED",
+                    "SERVICE_UNAVAILABLE",
+                    "MARKET_DATA_UNAVAILABLE",
+                    "OTP_SERVICE_UNAVAILABLE",
+                    "OTP_SEND_FAILED",
+                    "OTP_RESEND_FAILED",
+                ].includes(err.code)
         ) {
             return sendError(
                 res,
