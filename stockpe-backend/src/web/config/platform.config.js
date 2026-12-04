@@ -1,6 +1,17 @@
 
 "use strict";
 
+// Web authentication is off by default. Development can opt in with one
+// explicit flag; non-development environments require a second explicit
+// production acknowledgement so an environment copy cannot enable public
+// authentication accidentally.
+const webAuthenticationEnabled =
+    process.env.WEB_AUTH_ENABLED === "true" &&
+    (
+        process.env.NODE_ENV === "development" ||
+        process.env.WEB_AUTH_PRODUCTION_ENABLED === "true"
+    );
+
 const platformConfig = Object.freeze({
     name: "MarketPe",
 
@@ -25,9 +36,7 @@ const platformConfig = Object.freeze({
     }),
 
     features: Object.freeze({
-       webAuthentication:
-    process.env.NODE_ENV === "development" &&
-    process.env.WEB_AUTH_ENABLED === "true",
+        webAuthentication: webAuthenticationEnabled,
         practiceContests: false,
         realContests: false,
         deposits: false,
