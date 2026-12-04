@@ -10,16 +10,31 @@ const {
     prepareMsg91Otp,
     verifyMsg91Otp,
     retryMsg91Otp,
-    resendOtp,
-    signIn,
-    signUp,
-    verifyOtp,
 } = require("../controllers/auth.controller");
 const { requireAuth } = require("../middleware/auth");
 const { setupMpin, unlockWithMpin, refreshAuthSession, logoutCurrentDevice, revokeCurrentDevice } = require("../controllers/mpin.controller");
 const { login: adminLogin, refresh: refreshAdminLogin } = require("../controllers/admin-auth.controller");
 
 const router = express.Router();
+
+const LEGACY_AUTH_DISABLED_RESPONSE = Object.freeze({
+    success: false,
+    code: "LEGACY_AUTH_DISABLED",
+    message: "This sign-in method is no longer supported. Please update your app and use mobile OTP sign-in.",
+});
+
+// The password-based OTP journey is retired because its review OTP controls
+// are unsafe outside an isolated test environment. Register these routes before
+// all limiters and controllers so every valid request is terminally contained
+// and can never create OTPs, users, sessions, or reach legacy auth handlers.
+function legacyAuthDisabled(_req, res) {
+    return res.status(410).json(LEGACY_AUTH_DISABLED_RESPONSE);
+}
+
+router.post("/signup", legacyAuthDisabled);
+router.post("/signin", legacyAuthDisabled);
+router.post("/verify-otp", legacyAuthDisabled);
+router.post("/resend-otp", legacyAuthDisabled);
 
 const authIpLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -107,21 +122,12 @@ router.use(authIpLimiter);
 // password/OTP/MPIN journey. It never sends an OTP.
 router.post("/admin/login", mobileContinueLimiter, adminLogin);
 router.post("/admin/refresh", mpinLimiter, refreshAdminLogin);
-router.post("/signup", otpRequestLimiter, otpRequestMobileIpLimiter, signUp);
-router.post("/signin", otpRequestLimiter, otpRequestMobileIpLimiter, signIn);
 router.post("/mobile/continue", mobileContinueLimiter, continueWithMobile);
-router.post(
-    "/verify-otp",
-    otpVerificationLimiter,
-    otpVerificationMobileIpLimiter,
-    verifyOtp
-);
 router.post("/mpin/setup", requireAuth, setupMpin);
 router.post("/mpin/unlock", mpinLimiter, unlockWithMpin);
 router.post("/refresh", mpinLimiter, refreshAuthSession);
 router.post("/device/logout", requireAuth, logoutCurrentDevice);
 router.post("/device/revoke", requireAuth, revokeCurrentDevice);
-router.post("/resend-otp", otpRequestLimiter, otpRequestMobileIpLimiter, resendOtp);
 router.post("/msg91/start", otpRequestLimiter, otpRequestMobileIpLimiter, prepareMsg91Otp);
 router.post("/msg91/verify", otpVerificationLimiter, otpVerificationMobileIpLimiter, verifyMsg91Otp);
 router.post("/msg91/retry", otpRequestLimiter, otpRequestMobileIpLimiter, retryMsg91Otp);
