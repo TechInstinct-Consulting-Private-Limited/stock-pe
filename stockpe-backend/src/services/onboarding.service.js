@@ -1,15 +1,11 @@
 const pool = require("../config/database");
 
-function getKycMethod(provider) {
-    if (provider === "uidai_secure_qr") {
-        return { code: "secure_qr", label: "Secure QR" };
-    }
-
-    // The development provider represents the Aadhaar OTP path. A production
-    // provider can keep this same public label without exposing vendor details.
-    return { code: "aadhaar_otp", label: "OTP" };
+function getKycMethod() {
+    return {
+        code: "digilocker",
+        label: "DigiLocker",
+    };
 }
-
 async function getOnboardingStatus({ userId }) {
     const result = await pool.query(
         `SELECT
@@ -59,7 +55,7 @@ async function getOnboardingStatus({ userId }) {
         mobileOtp: { completed: mobileOtpCompleted },
         aadhaarKyc: {
             completed: aadhaarCompleted,
-            method: aadhaarCompleted ? getKycMethod(user.kyc_provider) : null,
+            method: aadhaarCompleted ? getKycMethod() : null,
             verifiedAt: user.kyc_verified_at || null,
         },
         wallet: {
