@@ -50,12 +50,20 @@ async function linkUsdtWallet({ userId, network, address }) {
     // verification requirement in production until its policy is approved.
     if (process.env.NODE_ENV === "production") {
         const kycResult = await pool.query(
-            `SELECT id FROM aadhaar_kyc_verifications
-             WHERE user_id = $1 AND status = 'verified' LIMIT 1`,
+            `SELECT id
+             FROM aadhaar_kyc_verifications
+             WHERE user_id = $1
+               AND status = 'verified'
+               AND provider = 'sandbox_digilocker'
+             LIMIT 1`,
             [userId]
         );
+
         if (kycResult.rowCount === 0) {
-            throw publicError(409, "Complete Aadhaar KYC before linking a wallet");
+            throw publicError(
+                409,
+                "Complete Aadhaar KYC before linking a wallet"
+            );
         }
     }
 

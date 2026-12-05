@@ -26,6 +26,7 @@ async function listUsers({ query } = {}) {
             SELECT full_name, status, verified_at
             FROM aadhaar_kyc_verifications
             WHERE user_id=u.id
+            AND provider='sandbox_digilocker'
             ORDER BY created_at DESC
             LIMIT 1
          ) kyc ON TRUE
@@ -80,7 +81,11 @@ async function listWalletDirectory({ query } = {}) {
          FROM usdt_wallets wallet
          JOIN users u ON u.id=wallet.user_id
          LEFT JOIN LATERAL (
-           SELECT full_name, status FROM aadhaar_kyc_verifications WHERE user_id=u.id ORDER BY created_at DESC LIMIT 1
+            SELECT full_name, status
+            FROM aadhaar_kyc_verifications
+            WHERE user_id=u.id
+            AND provider='sandbox_digilocker'
+            ORDER BY created_at DESC LIMIT 1
          ) kyc ON TRUE
          LEFT JOIN demo_usdt_accounts demo ON demo.user_id=u.id
          ${where}
@@ -105,7 +110,10 @@ async function requireUser(userId) {
          FROM users u
          LEFT JOIN LATERAL (
             SELECT full_name, status, verified_at, provider, aadhaar_last_four
-            FROM aadhaar_kyc_verifications WHERE user_id=u.id ORDER BY created_at DESC LIMIT 1
+                FROM aadhaar_kyc_verifications
+                WHERE user_id=u.id
+                AND provider='sandbox_digilocker'
+                ORDER BY created_at DESC LIMIT 1
          ) kyc ON TRUE
          LEFT JOIN LATERAL (
             SELECT network, address, created_at FROM usdt_wallets WHERE user_id=u.id ORDER BY created_at DESC LIMIT 1
@@ -191,10 +199,27 @@ async function getUserContests(userId) {
     return result.rows.map((row) => ({ ...row, entryAmount: row.entry_atomic ? atomicToDemoUsdt(row.entry_atomic) : null, rewardAmount: row.reward_atomic ? atomicToDemoUsdt(row.reward_atomic) : "0.000000", tieWin: row.status === "WON" && row.winner_count > 1 }));
 }
 
-async function getUserKyc(userId) {
-    await requireUser(userId);
-    return (await pool.query(`SELECT status, provider, aadhaar_last_four, consent_given_at, verified_at, expires_at, created_at, updated_at FROM aadhaar_kyc_verifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50`, [userId])).rows;
-}
+    async function getUserKyc(userId) {
+        await requireUser(userId);
+
+        return (await pool.query(
+            `SELECT
+                status,
+                provider,
+                aadhaar_last_four,
+                consent_given_at,
+                verified_at,
+                expires_at,
+                created_at,
+                updated_at
+            FROM aadhaar_kyc_verifications
+            WHERE user_id=$1
+            AND provider='sandbox_digilocker'
+            ORDER BY created_at DESC
+            LIMIT 50`,
+            [userId]
+        )).rows;
+    }
 
 async function getUserNotifications(userId) {
     await requireUser(userId);
@@ -214,7 +239,13 @@ async function getUserActivity(userId) {
     return (await pool.query(
         `SELECT * FROM (
             SELECT u.created_at AS occurred_at, 'ACCOUNT' AS category, 'Account registered' AS title, 'Mobile account created' AS detail FROM users u WHERE u.id=$1
-            UNION ALL SELECT kyc.created_at, 'KYC', 'Aadhaar KYC ' || UPPER(kyc.status), 'Provider: ' || kyc.provider FROM aadhaar_kyc_verifications kyc WHERE kyc.user_id=$1
+                UNION ALL
+                SELECT kyc.created_at, 'KYC',
+                    'Aadhaar KYC ' || UPPER(kyc.status),
+                    'Provider: ' || kyc.provider
+                FROM aadhaar_kyc_verifications kyc
+                WHERE kyc.user_id=$1
+                AND kyc.provider='sandbox_digilocker'
             UNION ALL SELECT activity.created_at, 'WALLET', 'Demo USDT ' || INITCAP(LOWER(activity.activity_type)), COALESCE(contest.title, 'Demo wallet activity') FROM demo_usdt_activity activity LEFT JOIN demo_dashboard_contests contest ON contest.id=activity.contest_id WHERE activity.user_id=$1
             UNION ALL SELECT entry.joined_at, 'CONTEST', 'Contest entry submitted', contest.title FROM demo_contest_entries entry JOIN demo_dashboard_contests contest ON contest.id=entry.contest_id WHERE entry.user_id=$1
             UNION ALL SELECT notification.created_at, 'NOTIFICATION', notification.title, notification.message FROM profile_notifications notification WHERE notification.user_id=$1

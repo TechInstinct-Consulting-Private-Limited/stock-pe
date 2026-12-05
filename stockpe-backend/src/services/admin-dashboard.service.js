@@ -9,13 +9,15 @@ async function getOverview() {
     const [users, wallets, contests, notifications, market, activity] = await Promise.all([
         pool.query(`WITH latest_kyc AS (
             SELECT DISTINCT ON (user_id) user_id, status
-            FROM aadhaar_kyc_verifications ORDER BY user_id, created_at DESC
+            FROM aadhaar_kyc_verifications
+            WHERE provider = 'sandbox_digilocker'
+            ORDER BY user_id, created_at DESC
         )
         SELECT COUNT(*)::int AS total,
                COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')::int AS new_today,
                COUNT(*) FILTER (WHERE mobile_verified=TRUE)::int AS mobile_verified,
                COUNT(*) FILTER (WHERE UPPER(kyc.status)='VERIFIED')::int AS kyc_verified,
-               COUNT(*) FILTER (WHERE UPPER(kyc.status) IN ('PENDING','INITIATED','REQUESTED'))::int AS kyc_pending,
+               COUNT(*) FILTER (WHERE kyc.status = 'consent_pending')::int AS kyc_pending,
                COUNT(*) FILTER (WHERE UPPER(kyc.status) IN ('FAILED','REJECTED'))::int AS kyc_failed
          FROM users LEFT JOIN latest_kyc kyc ON kyc.user_id=users.id`),
         pool.query(`SELECT COUNT(*)::int AS demo_accounts,

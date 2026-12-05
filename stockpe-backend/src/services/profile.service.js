@@ -19,7 +19,9 @@ async function getMe(userId) {
          FROM users u
          LEFT JOIN LATERAL (
             SELECT id, full_name FROM aadhaar_kyc_verifications
-            WHERE user_id=u.id AND status='verified'
+            WHERE user_id=u.id
+            AND status='verified'
+            AND provider='sandbox_digilocker'
             ORDER BY verified_at DESC LIMIT 1
          ) k ON TRUE
          LEFT JOIN demo_contest_entries e ON e.user_id=u.id

@@ -80,7 +80,12 @@ async function listLeaderboard({ instrument, contestId, currentUserId }) {
          FROM demo_contest_entries entry
          JOIN users member ON member.id=entry.user_id
          LEFT JOIN LATERAL (
-           SELECT full_name FROM aadhaar_kyc_verifications WHERE user_id=member.id AND status='verified' ORDER BY created_at DESC LIMIT 1
+            SELECT full_name
+            FROM aadhaar_kyc_verifications
+            WHERE user_id=member.id
+            AND status='verified'
+            AND provider='sandbox_digilocker'
+            ORDER BY created_at DESC LIMIT 1
          ) kyc ON TRUE
          WHERE entry.contest_id=$1 AND entry.prediction_value IS NOT NULL
          ORDER BY entry.joined_at ASC`, [contest.id]
@@ -103,7 +108,14 @@ async function listLeaderboard({ instrument, contestId, currentUserId }) {
 async function getLeaderProfile({ userId, currentUserId }) {
     const user = await pool.query(
         `SELECT u.id, u.mobile, u.created_at, kyc.full_name FROM users u
-         LEFT JOIN LATERAL (SELECT full_name FROM aadhaar_kyc_verifications WHERE user_id=u.id AND status='verified' ORDER BY created_at DESC LIMIT 1) kyc ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT full_name
+                FROM aadhaar_kyc_verifications
+                WHERE user_id=u.id
+                AND status='verified'
+                AND provider='sandbox_digilocker'
+                ORDER BY created_at DESC LIMIT 1
+            ) kyc ON TRUE
          WHERE u.id=$1`, [userId]
     );
     if (!user.rowCount) throw operationalError(404, "Leaderboard player was not found");
