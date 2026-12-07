@@ -1,11 +1,15 @@
 const router = require("express").Router();
-const { requireAuth } = require("../middleware/auth");
 const { requireAdmin } = require("../middleware/adminAuth");
+const { requireAdminCookieAuth, requireAdminCsrf, requireAdminMutationOrigin } = require("../middleware/admin-browser-security");
 const controller = require("../controllers/admin-contest.controller");
 const observability = require("../controllers/admin-observability.controller");
 const adminAccess = require("../controllers/admin-access.controller");
 
-router.use(requireAuth, requireAdmin());
+router.use(requireAdminMutationOrigin, requireAdminCookieAuth, requireAdmin());
+router.use((req, res, next) => {
+    if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+    return requireAdminCsrf(req, res, next);
+});
 // Access administration is limited to Super Admins. Contest operators cannot
 // grant themselves or anyone else elevated console access.
 router.get("/access/administrators", requireAdmin(["SUPER_ADMIN"]), adminAccess.list);

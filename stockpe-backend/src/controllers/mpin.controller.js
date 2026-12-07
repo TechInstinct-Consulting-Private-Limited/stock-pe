@@ -11,7 +11,8 @@ function assertDeviceId(deviceId) {
     if (
         typeof deviceId !== "string" ||
         !DEVICE_ID_PATTERN.test(deviceId) ||
-        deviceId.startsWith("web:")
+        deviceId.startsWith("web:") ||
+        deviceId.startsWith("admin:")
     ) {
         throw operationalError(
             400,

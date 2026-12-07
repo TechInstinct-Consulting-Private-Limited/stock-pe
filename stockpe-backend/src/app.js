@@ -20,6 +20,7 @@ const leaderboardRoutes = require("./routes/leaderboard.routes");
 const webRoutes = require("./web/routes");
 
 const { apiRequestLogger } = require("./services/api-observability.service");
+const { adminCors } = require("./middleware/admin-browser-security");
 
 const {
     errorHandler,
@@ -41,8 +42,17 @@ app.use(
     webRoutes
 );
 
-// Existing Mobile and Admin cross-origin behavior.
-app.use(cors());
+// Exact credentialed Admin CORS must run before both body parsing and the
+// legacy wildcard policy. It also terminates approved preflight requests.
+app.use("/api/auth/admin", adminCors);
+app.use("/api/admin", adminCors);
+
+// Legacy Mobile routes retain their existing cross-origin behavior.
+const legacyCors = cors();
+app.use((req, res, next) => {
+    if (req.path.startsWith("/api/auth/admin") || req.path.startsWith("/api/admin")) return next();
+    return legacyCors(req, res, next);
+});
 
 // Existing API request body parsing
 app.use(express.json());

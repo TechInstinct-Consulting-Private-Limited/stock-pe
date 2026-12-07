@@ -1,6 +1,8 @@
 const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 const pool = require("../config/database");
-const { issueSession, refreshAdminSession } = require("../services/auth-session.service");
+const { getJwtSecret, getAdminRefreshSession, issueAdminSession, refreshAdminSession, revokeAdminSession } = require("../services/auth-session.service");
+const { clearAdminCookies, createCsrfToken, setAdminCookies, verifyCsrfToken } = require("../security/admin-auth.config");
 
 function publicError(statusCode, message) {
     const error = new Error(message);
@@ -9,42 +11,8 @@ function publicError(statusCode, message) {
     return error;
 }
 
-function bootstrapConfig() {
-    return {
-        enabled: process.env.ADMIN_BOOTSTRAP_ENABLED === "true",
-        mobile: process.env.ADMIN_BOOTSTRAP_MOBILE || "",
-        password: process.env.ADMIN_BOOTSTRAP_PASSWORD || "",
-    };
-}
-
-async function ensureBootstrapAdministrator({ mobile, password }) {
-    const config = bootstrapConfig();
-    if (!config.enabled || mobile !== config.mobile || password !== config.password) return null;
-
-    const existing = await pool.query(
-        "SELECT id, mobile FROM users WHERE mobile = $1 LIMIT 1",
-        [mobile],
-    );
-    let user = existing.rows[0];
-    if (!user) {
-        const passwordHash = await bcrypt.hash(password, 12);
-        const created = await pool.query(
-            `INSERT INTO users (mobile, password_hash, mobile_verified)
-             VALUES ($1, $2, TRUE)
-             RETURNING id, mobile`,
-            [mobile, passwordHash],
-        );
-        user = created.rows[0];
-    }
-
-    await pool.query(
-        `INSERT INTO admin_accounts (user_id, role)
-         VALUES ($1, 'SUPER_ADMIN')
-         ON CONFLICT (user_id)
-         DO UPDATE SET role = 'SUPER_ADMIN', updated_at = NOW()`,
-        [user.id],
-    );
-    return { ...user, role: "SUPER_ADMIN" };
+function isAllowedAdminRole(role) {
+    return ["SUPER_ADMIN", "OPERATIONS_ADMIN"].includes(role);
 }
 
 async function login(req, res, next) {
@@ -55,9 +23,7 @@ async function login(req, res, next) {
             throw publicError(400, "Enter a valid mobile number and password");
         }
 
-        let admin = await ensureBootstrapAdministrator({ mobile, password });
-        if (!admin) {
-            const result = await pool.query(
+        const result = await pool.query(
                 `SELECT app_user.id, app_user.mobile, app_user.password_hash, admin_account.role
                    FROM users app_user
                    JOIN admin_accounts admin_account ON admin_account.user_id = app_user.id
@@ -66,18 +32,21 @@ async function login(req, res, next) {
                   LIMIT 1`,
                 [mobile],
             );
-            const user = result.rows[0];
-            if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-                throw publicError(401, "Invalid administrator credentials");
-            }
-            admin = user;
+        const admin = result.rows[0];
+        if (!admin || !(await bcrypt.compare(password, admin.password_hash))) {
+            throw publicError(401, "Invalid administrator credentials");
         }
 
-        const session = await issueSession({ userId: admin.id, mobile: admin.mobile });
+        if (!isAllowedAdminRole(admin.role)) {
+            throw publicError(403, "Administrator access is required");
+        }
+        const session = await issueAdminSession({ userId: admin.id, mobile: admin.mobile });
+        setAdminCookies(res, session);
+        res.setHeader("Cache-Control", "no-store");
         return res.status(200).json({
             success: true,
             message: "Administrator session started",
-            ...session,
+            csrfToken: createCsrfToken({ sessionJti: jwt.decode(session.token).jti, expiresAt: session.refreshTokenExpiresAt }),
             administrator: { id: admin.id, mobile: admin.mobile, role: admin.role },
         });
     } catch (error) {
@@ -87,11 +56,73 @@ async function login(req, res, next) {
 
 async function refresh(req, res, next) {
     try {
-        const session = await refreshAdminSession(req.body || {});
-        return res.status(200).json({ success: true, ...session });
+        const { readAdminCookie } = require("../middleware/admin-browser-security");
+        const refreshToken = readAdminCookie(req, "refresh");
+        const csrfToken = req.get("X-MarketPe-CSRF");
+        const session = await refreshAdminSession({
+            refreshToken,
+            verifyCsrf: (sessionJti) => verifyCsrfToken(csrfToken, sessionJti),
+        });
+        setAdminCookies(res, session);
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).json({
+            success: true,
+            csrfToken: createCsrfToken({ sessionJti: jwt.decode(session.token).jti, expiresAt: session.refreshTokenExpiresAt }),
+            administrator: session.administrator,
+        });
     } catch (error) {
         return next(error);
     }
 }
 
-module.exports = { login, refresh };
+async function sessionStatus(req, res, next) {
+    try {
+        const { readAdminCookie } = require("../middleware/admin-browser-security");
+        const refreshToken = readAdminCookie(req, "refresh");
+        const session = await getAdminRefreshSession(refreshToken);
+        const accessToken = readAdminCookie(req, "access");
+        const secret = getJwtSecret();
+        let accessValid = false;
+
+        if (accessToken) {
+            try {
+                const auth = jwt.verify(accessToken, secret, { algorithms: ["HS256"] });
+                accessValid = auth.sub === session.user_id && auth.jti === session.token_jti && Number.isFinite(auth.exp) && new Date(session.expires_at).getTime() > Date.now();
+            } catch (error) {
+                if (!["TokenExpiredError", "JsonWebTokenError", "NotBeforeError"].includes(error.name)) throw error;
+            }
+        }
+
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).json({
+            success: true,
+            authenticated: accessValid,
+            refreshRequired: !accessValid,
+            csrfToken: createCsrfToken({ sessionJti: session.token_jti, expiresAt: session.refresh_expires_at }),
+            administrator: { id: session.user_id, mobile: session.mobile, role: session.role },
+        });
+    } catch (error) {
+        return next(error);
+    }
+}
+
+async function logout(req, res, next) {
+    try {
+        const { readAdminCookie } = require("../middleware/admin-browser-security");
+        const refreshToken = readAdminCookie(req, "refresh");
+        const csrfToken = req.get("X-MarketPe-CSRF");
+
+        await revokeAdminSession({
+            refreshToken,
+            verifyCsrf: (sessionJti) => verifyCsrfToken(csrfToken, sessionJti),
+        });
+
+        clearAdminCookies(res);
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).json({ success: true, message: "Administrator session ended" });
+    } catch (error) {
+        return next(error);
+    }
+}
+
+module.exports = { login, refresh, sessionStatus, logout };

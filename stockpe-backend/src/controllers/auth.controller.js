@@ -394,7 +394,8 @@ async function continueWithMobile(req, res, next) {
             typeof deviceId !== "string" ||
             deviceId.length < 16 ||
             deviceId.length > 160 ||
-            deviceId.startsWith("web:")
+            deviceId.startsWith("web:") ||
+            deviceId.startsWith("admin:")
         ) {
             return validationError(
                 res,

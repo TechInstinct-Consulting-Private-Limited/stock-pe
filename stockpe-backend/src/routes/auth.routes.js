@@ -13,7 +13,10 @@ const {
 } = require("../controllers/auth.controller");
 const { requireAuth } = require("../middleware/auth");
 const { setupMpin, unlockWithMpin, refreshAuthSession, logoutCurrentDevice, revokeCurrentDevice } = require("../controllers/mpin.controller");
-const { login: adminLogin, refresh: refreshAdminLogin } = require("../controllers/admin-auth.controller");
+const { login: adminLogin, refresh: refreshAdminLogin, sessionStatus: adminSessionStatus, logout: adminLogout } = require("../controllers/admin-auth.controller");
+const {
+    requireAdminMutationOrigin,
+} = require("../middleware/admin-browser-security");
 
 const router = express.Router();
 
@@ -117,11 +120,30 @@ const mpinLimiter = rateLimit({
     message: { success: false, message: "Too many MPIN attempts. Please try again later." },
 });
 
+const adminLoginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    keyGenerator: mobileOrIpKey,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { success: false, message: "Too many administrator sign-in attempts. Please try again later." },
+});
+
+const adminSessionLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 60,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { success: false, message: "Too many administrator session requests. Please try again later." },
+});
+
 router.use(authIpLimiter);
 // Admin Console sign-in is intentionally separate from the mobile app's
 // password/OTP/MPIN journey. It never sends an OTP.
-router.post("/admin/login", mobileContinueLimiter, adminLogin);
-router.post("/admin/refresh", mpinLimiter, refreshAdminLogin);
+router.post("/admin/login", requireAdminMutationOrigin, adminLoginLimiter, adminLogin);
+router.post("/admin/refresh", requireAdminMutationOrigin, adminSessionLimiter, refreshAdminLogin);
+router.get("/admin/session", adminSessionLimiter, adminSessionStatus);
+router.post("/admin/logout", requireAdminMutationOrigin, adminSessionLimiter, adminLogout);
 router.post("/mobile/continue", mobileContinueLimiter, continueWithMobile);
 router.post("/mpin/setup", requireAuth, setupMpin);
 router.post("/mpin/unlock", mpinLimiter, unlockWithMpin);
