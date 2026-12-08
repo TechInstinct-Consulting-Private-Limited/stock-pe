@@ -69,12 +69,37 @@ function safeProviderReason(reason, fallback) {
         );
 }
 
-function assertDigiLockerRedirectUrl() {
+function assertDigiLockerRedirectUrl(platform = "mobile") {
+    if (!["mobile", "web"].includes(platform)) {
+        throw publicError(400, "Invalid KYC platform");
+    }
+
+    const envKey =
+        platform === "web"
+            ? "DIGILOCKER_WEB_REDIRECT_URL"
+            : "DIGILOCKER_REDIRECT_URL";
+
     const value = String(
-        process.env.DIGILOCKER_REDIRECT_URL || ""
+        process.env[envKey] || ""
     ).trim();
 
-    if (!/^https:\/\/.+/i.test(value)) {
+    let url;
+
+    try {
+        url = new URL(value);
+    } catch {
+        throw publicError(
+            503,
+            "DigiLocker verification is not configured yet. Please try again later."
+        );
+    }
+
+    if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.hash
+    ) {
         throw publicError(
             503,
             "DigiLocker verification is not configured yet. Please try again later."
@@ -87,8 +112,45 @@ function assertDigiLockerRedirectUrl() {
 /**
  * Start DigiLocker Aadhaar KYC verification.
  */
-async function initiateDigiLockerKyc({ userId }) {
-    const existing = await pool.query(
+async function initiateDigiLockerKyc({ userId, platform = "mobile" }) {
+    const client = await pool.connect();
+
+    try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL lock_timeout = '5s'");
+
+        await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            [`digilocker-initiate:${userId}`]
+        );
+
+        const result = await initiateDigiLockerKycInternal({
+            userId,
+            platform,
+            client,
+        });
+
+        await client.query("COMMIT");
+        return result;
+    } catch (error) {
+        await client.query("ROLLBACK");
+
+        if (error.code === "55P03") {
+            throw publicError(409, "DigiLocker verification is already being processed.");
+        }
+
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+async function initiateDigiLockerKycInternal({
+    userId,
+    platform = "mobile",
+    client,
+}) {
+    const existing = await client.query(
         `SELECT id
          FROM aadhaar_kyc_verifications
          WHERE user_id = $1
@@ -102,10 +164,12 @@ async function initiateDigiLockerKyc({ userId }) {
         throw publicError(409, "KYC is already verified");
     }
 
+
+
     const provider = createAadhaarKycProvider();
 
     const result = await provider.initiateSession({
-        redirectUrl: assertDigiLockerRedirectUrl(),
+        redirectUrl: assertDigiLockerRedirectUrl(platform),
     });
 
     if (!result.accepted) {
@@ -118,7 +182,7 @@ async function initiateDigiLockerKyc({ userId }) {
         );
     }
 
-    const verification = await pool.query(
+    const verification = await client.query(
         `INSERT INTO aadhaar_kyc_verifications (
             user_id,
             provider,
@@ -157,6 +221,39 @@ async function initiateDigiLockerKyc({ userId }) {
 /**
  * Refresh DigiLocker verification using its internal ID.
  */
+
+
+async function getCurrentVerificationState({
+    userId,
+    verificationId,
+}) {
+    const result = await pool.query(
+        `SELECT id, status
+         FROM aadhaar_kyc_verifications
+         WHERE id = $1
+           AND user_id = $2
+           AND provider = 'sandbox_digilocker'
+         LIMIT 1`,
+        [verificationId, userId]
+    );
+
+    const record = result.rows[0];
+
+    if (!record) {
+        throw publicError(
+            404,
+            "KYC verification not found"
+        );
+    }
+
+    return {
+        verificationId: record.id,
+        status: record.status,
+        completed: record.status === "verified",
+    };
+}
+
+
 async function refreshDigiLockerKyc({
     userId,
     verificationId,
@@ -208,13 +305,17 @@ async function refreshDigiLockerKyc({
     }
 
     if (new Date(verification.expires_at) <= new Date()) {
-        await pool.query(
+        const updateResult = await pool.query(
             `UPDATE aadhaar_kyc_verifications
              SET status = 'expired',
                  updated_at = NOW()
-             WHERE id = $1`,
+             WHERE id = $1 AND status = 'consent_pending'`,
             [verification.id]
         );
+
+        if (updateResult.rowCount === 0) {
+            return getCurrentVerificationState({ userId, verificationId });
+        }
 
         return {
             verificationId,
@@ -245,13 +346,17 @@ async function refreshDigiLockerKyc({
         session.status === "failed" ||
         session.status === "expired"
     ) {
-        await pool.query(
+        const updateResult = await pool.query(
             `UPDATE aadhaar_kyc_verifications
              SET status = $1,
                  updated_at = NOW()
-             WHERE id = $2`,
+             WHERE id = $2 AND status = 'consent_pending'`,
             [session.status, verification.id]
         );
+
+        if (updateResult.rowCount === 0) {
+            return getCurrentVerificationState({ userId, verificationId });
+        }
 
         return {
             verificationId,
@@ -269,13 +374,17 @@ async function refreshDigiLockerKyc({
     }
 
     if (!session.documentsConsented.includes("aadhaar")) {
-        await pool.query(
+        const updateResult = await pool.query(
             `UPDATE aadhaar_kyc_verifications
              SET status = 'failed',
                  updated_at = NOW()
-             WHERE id = $1`,
+             WHERE id = $1 AND status = 'consent_pending'`,
             [verification.id]
         );
+
+        if (updateResult.rowCount === 0) {
+            return getCurrentVerificationState({ userId, verificationId });
+        }
 
         throw publicError(
             400,
@@ -299,20 +408,24 @@ async function refreshDigiLockerKyc({
 
     const kycData = safeKycData(profile.kycData);
 
-    await pool.query(
+    const updateResult = await pool.query(
         `UPDATE aadhaar_kyc_verifications
          SET status = 'verified',
              full_name = $1,
              date_of_birth = $2,
              verified_at = NOW(),
              updated_at = NOW()
-         WHERE id = $3`,
+         WHERE id = $3 AND status = 'consent_pending'`,
         [
             kycData.fullName,
             kycData.dateOfBirth,
             verification.id,
         ]
     );
+
+        if (updateResult.rowCount === 0) {
+            return getCurrentVerificationState({ userId, verificationId });
+        }
 
     return {
         verificationId,
@@ -358,6 +471,7 @@ async function refreshDigiLockerKycBySession({
 /**
  * Return the user's DigiLocker Aadhaar KYC status.
  */
+
 async function getAadhaarKycStatus({ userId }) {
     const result = await pool.query(
         `SELECT
@@ -370,7 +484,13 @@ async function getAadhaarKycStatus({ userId }) {
          FROM aadhaar_kyc_verifications
          WHERE user_id = $1
            AND provider = 'sandbox_digilocker'
-         ORDER BY created_at DESC
+         ORDER BY
+            CASE
+                WHEN status = 'verified' THEN 0
+                ELSE 1
+            END,
+            verified_at DESC NULLS LAST,
+            created_at DESC
          LIMIT 1`,
         [userId]
     );

@@ -23,7 +23,10 @@ class SandboxDigiLockerProvider {
         let response;
         let failure = null;
         try {
-            response = await this.fetch(url, options);
+            response = await this.fetch(url, {
+                ...options,
+                signal: AbortSignal.timeout(10000),
+            });
             const text = await response.text();
             let body = null;
             try { body = text ? JSON.parse(text) : null; } catch { body = null; }

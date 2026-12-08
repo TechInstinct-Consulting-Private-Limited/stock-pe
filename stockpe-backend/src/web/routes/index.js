@@ -13,6 +13,8 @@ const webErrorHandler = require("../middleware/error-handler.middleware");
 const healthRoutes = require("./health.routes");
 const platformRoutes = require("./platform.routes");
 const authRoutes = require("./auth.routes");
+const onboardingRoutes = require("./onboarding.routes");
+const kycRoutes = require("./kyc.routes");
 
 const router = express.Router();
 
@@ -34,6 +36,8 @@ router.use(
 router.use("/health", healthRoutes);
 router.use("/platform", platformRoutes);
 router.use("/auth", authRoutes);
+router.use("/onboarding", onboardingRoutes);
+router.use("/kyc", kycRoutes);
 
 // Future Web API endpoints
 // Authentication
