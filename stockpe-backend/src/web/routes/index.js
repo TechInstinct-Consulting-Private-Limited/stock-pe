@@ -1,4 +1,3 @@
-
 "use strict";
 
 const express = require("express");
@@ -15,6 +14,7 @@ const platformRoutes = require("./platform.routes");
 const authRoutes = require("./auth.routes");
 const onboardingRoutes = require("./onboarding.routes");
 const kycRoutes = require("./kyc.routes");
+const profileRoutes = require("./profile.routes");
 
 const router = express.Router();
 
@@ -35,14 +35,16 @@ router.use(
 // Public Web API endpoints
 router.use("/health", healthRoutes);
 router.use("/platform", platformRoutes);
+
+// Authentication endpoints
 router.use("/auth", authRoutes);
+
+// Protected Web API endpoints
 router.use("/onboarding", onboardingRoutes);
 router.use("/kyc", kycRoutes);
+router.use("/profile", profileRoutes);
 
 // Future Web API endpoints
-// Authentication
-// Profile
-// KYC
 // Markets
 // Notifications
 // Practice Mode

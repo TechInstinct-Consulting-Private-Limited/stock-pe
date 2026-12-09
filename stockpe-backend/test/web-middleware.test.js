@@ -5,6 +5,28 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
 
+// Isolate HTTP tests from PostgreSQL.
+process.env.NODE_ENV = "test";
+
+const databasePath = require.resolve("../src/config/database");
+let databaseQueries = 0;
+require.cache[databasePath] = {
+    id: databasePath,
+    filename: databasePath,
+    loaded: true,
+    exports: {
+        on() {},
+        async query() {
+            databaseQueries += 1;
+            throw new Error("Database access is not permitted in isolated Web HTTP tests");
+        },
+    },
+};
+
+after(() => {
+    assert.equal(databaseQueries, 0);
+});
+
 const webRoutes = require("../src/web/routes");
 
 const webRequestId = require(
