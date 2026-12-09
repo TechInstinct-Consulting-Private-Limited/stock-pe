@@ -63,3 +63,43 @@ jobs:
 
       - name: Run automated tests
         run: npm test
+
+      - name: Remove development dependencies
+        if: github.event_name != 'pull_request'
+        run: npm prune --omit=dev
+
+      - name: Verify production structure
+        if: github.event_name != 'pull_request'
+        run: |
+          test -f server.js
+          test -f package.json
+          test -f package-lock.json
+          test -d src
+          test -d node_modules
+          test ! -d node_modules/nodemon
+          node --check server.js
+
+      - name: Package production release
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p release
+
+          tar -czf release/marketpe-backend-${GITHUB_SHA}.tar.gz \
+            server.js \
+            package.json \
+            package-lock.json \
+            src \
+            node_modules
+
+          sha256sum release/*.tar.gz > release/SHA256SUMS
+          du -sh release/*
+
+      - name: Upload production artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: marketpe-backend-${{ github.sha }}
+          path: stockpe-backend/release/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
