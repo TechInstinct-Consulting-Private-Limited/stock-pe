@@ -1,6 +1,6 @@
 const pool = require("../config/database");
 const { createNotification, notifyContestCreated, notifyContestLifecycle } = require("./profile-notification.service");
-const { formatAtomicUsdt, settlePracticeEntry } = require("./practice/wallet.service");
+const { formatAtomicUsdt, settlePracticeEntry, refundPracticeEntry } = require("./practice/wallet.service");
 const { toAtomicUsdt } = require("../utils/usdt-amount");
 const { settleDemoUsdtEntry, refundDemoUsdtEntry, atomicToDemoUsdt } = require('./demo-usdt.service');
 const { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES } = require('./contest-bulk-schedule.service');
@@ -202,7 +202,7 @@ async function createContest({ adminUserId, input, practice = false }) {
         }
         await audit(client, adminUserId, "CONTEST_CREATED", result.rows[0].id, { publicId: contest.publicId, status });
         if (status === "SOON") {
-            await notifyContestCreated(client, { publicId: contest.publicId, title: contest.title, opensAt: contest.opensAt });
+            await notifyContestCreated(client, { publicId: contest.publicId, title: contest.title, opensAt: contest.opensAt, practice });
         }
         await client.query("COMMIT");
         return result.rows[0];
@@ -293,7 +293,7 @@ async function createBulkScheduledContests({ adminUserId, input, practice = fals
                 );
             }
             await audit(client, adminUserId, "BULK_CONTEST_SCHEDULED", result.rows[0].id, { publicId, date: slot.date, contestType: slot.contestType || "CUSTOM" });
-            await notifyContestCreated(client, { publicId, title, opensAt: slot.opensAt });
+            await notifyContestCreated(client, { publicId, title, opensAt: slot.opensAt, practice });
             created.push({ publicId, date: slot.date, opensAt: slot.opensAt, liveAt: slot.liveAt, closesAt: slot.closesAt });
         }
         await client.query("COMMIT");
@@ -481,7 +481,7 @@ async function settleContest({ adminUserId, publicId, closingValue, settlementNo
             `INSERT INTO practice.contest_lifecycle_events (contest_id,previous_status,next_status,trigger_source,actor_user_id)
              VALUES ($1,'CLOSED','SETTLED','ADMIN',$2)`, [contest.id, adminUserId]);
         await client.query("COMMIT");
-        try { if (!practice) await notifyContestLifecycle(publicId, "SETTLED"); }
+        try { await notifyContestLifecycle(publicId, "SETTLED", { practice }); }
         catch (notificationError) { console.error(`[Notifications] Settlement notification skipped for ${publicId}:`, notificationError.message); }
         return { publicId, closingValue: finalValue, winnerCount: settlement.winnerCount, status: "SETTLED" };
     } catch (error) {
@@ -492,9 +492,10 @@ async function settleContest({ adminUserId, publicId, closingValue, settlementNo
     }
 }
 
-async function autoSettleScheduledContests() {
+async function autoSettleScheduledContests({ practice = false } = {}) {
+    const table = practice ? "practice.contests" : "demo_dashboard_contests";
     const candidates = await pool.query(
-        `SELECT public_id FROM demo_dashboard_contests
+        `SELECT public_id FROM ${table}
          WHERE lifecycle_mode='SCHEDULED' AND status='CLOSED'
          ORDER BY closes_at ASC
          LIMIT 50`
@@ -506,8 +507,8 @@ async function autoSettleScheduledContests() {
         try {
             await client.query("BEGIN");
             const contestResult = await client.query(
-            `SELECT id, public_id, status, prize_pool_credits, prize_distribution, instrument_id, closes_at
-                 FROM demo_dashboard_contests
+            `SELECT id, public_id, status, ${practice ? "prize_pool_atomic::text, player_count" : "prize_pool_credits"}, prize_distribution, instrument_id, closes_at
+                 FROM ${table}
                  WHERE public_id=$1 AND lifecycle_mode='SCHEDULED'
                  FOR UPDATE`,
                 [candidate.public_id]
@@ -534,13 +535,13 @@ async function autoSettleScheduledContests() {
             }
 
             const snapshot = snapshotResult.rows[0];
-            const closingValue = Number(snapshot.value);
-            if (!Number.isFinite(closingValue) || closingValue <= 0) {
+            const closingValue = practice ? normalizePracticeSettlementValue(snapshot.value) : Number(snapshot.value);
+            if (!practice && (!Number.isFinite(closingValue) || closingValue <= 0)) {
                 await client.query("COMMIT");
                 continue;
             }
 
-            const settlement = await settleLockedContest({
+            const settlement = await (practice ? settleLockedPracticeContest : settleLockedContest)({
                 client,
                 contest,
                 publicId: contest.public_id,
@@ -549,7 +550,7 @@ async function autoSettleScheduledContests() {
                 notificationPrefix: "Automatic demo settlement: ",
             });
             await client.query(
-                `INSERT INTO demo_contest_lifecycle_events
+                `INSERT INTO ${practice ? "practice.contest_lifecycle_events" : "demo_contest_lifecycle_events"}
                  (contest_id, previous_status, next_status, trigger_source)
                  VALUES ($1,'CLOSED','SETTLED','SCHEDULER')`,
                 [contest.id]
@@ -572,7 +573,44 @@ async function autoSettleScheduledContests() {
     return { settlements };
 }
 
-async function changeContestStatus({ adminUserId, publicId, status, reason, settlementNotes, outcomes }) {
+async function changePracticeStatus({ adminUserId, publicId, status, reason }) {
+    const next = String(status || '').toUpperCase();
+    const cancellationReason = typeof reason === 'string' ? reason.trim() : '';
+    if (!CONTEST_STATUSES.has(next) || next === 'SETTLED') throw operationalError(400, 'Invalid status; use settlement endpoint for SETTLED');
+    if (next === 'CANCELLED' && !cancellationReason) throw operationalError(400, 'Cancellation reason required');
+    const client = await pool.connect();
+    let contest;
+    try {
+        await client.query('BEGIN');
+        const result = await client.query('SELECT id,status,lifecycle_mode,title,opens_at,player_count FROM practice.contests WHERE public_id=$1 FOR UPDATE', [publicId]);
+        if (!result.rowCount) throw operationalError(404, 'Practice contest not found');
+        contest = result.rows[0];
+        if (!TRANSITIONS[contest.status]?.has(next) || (contest.lifecycle_mode === 'SCHEDULED' && next !== 'CANCELLED')) throw operationalError(409, 'Invalid contest transition');
+        if (next === 'CANCELLED') {
+            const entries = await client.query('SELECT id,user_id,status,entry_atomic::text FROM practice.contest_entries WHERE contest_id=$1 ORDER BY user_id,id FOR UPDATE', [contest.id]);
+            if (entries.rows.length !== Number(contest.player_count) || entries.rows.some(e => e.status !== 'ACTIVE')) throw operationalError(409, 'Inconsistent participant state');
+            for (const entry of entries.rows) {
+                const updated = await client.query("UPDATE practice.contest_entries SET status='CANCELLED',settled_at=NOW() WHERE id=$1 AND status='ACTIVE' RETURNING id", [entry.id]);
+                if (updated.rowCount !== 1) throw operationalError(409, 'Entry already finalized');
+                const refund = await refundPracticeEntry(client, { userId: entry.user_id, contestId: contest.id, entryId: entry.id });
+                if (!refund.refundPerformed) throw operationalError(409, 'Entry already refunded');
+                await createNotification(client, { userId: entry.user_id, type:'CONTEST_CANCELLED', title:'Contest cancelled', message:'Your Demo USDT entry was fully refunded.', metadata:{publicId,entryId:entry.id,refundAmount:formatAtomicUsdt(entry.entry_atomic)}, idempotencyKey:`practice:refund:${entry.id}` });
+            }
+        }
+        const updated = await client.query("UPDATE practice.contests SET status=$1,cancelled_at=CASE WHEN $1='CANCELLED' THEN NOW() ELSE cancelled_at END,cancelled_reason=CASE WHEN $1='CANCELLED' THEN $2 ELSE cancelled_reason END,updated_at=NOW() WHERE id=$3 AND status=$4 RETURNING id", [next,cancellationReason || null,contest.id,contest.status]);
+        if (updated.rowCount !== 1) throw operationalError(409, 'Contest already changed');
+        await client.query("INSERT INTO practice.contest_lifecycle_events (contest_id,previous_status,next_status,trigger_source,actor_user_id,reason) VALUES ($1,$2,$3,'ADMIN',$4,$5)", [contest.id,contest.status,next,adminUserId,cancellationReason || null]);
+        await audit(client,adminUserId,`CONTEST_${next}`,contest.id,{publicId,previousStatus:contest.status,reason:cancellationReason || null});
+        if (next === 'SOON') await notifyContestCreated(client,{publicId,title:contest.title,opensAt:contest.opens_at,practice:true});
+        await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+    try { await notifyContestLifecycle(publicId,next,{practice:true}); } catch (error) { console.error('[Notifications] Practice transition notification skipped:',error.message); }
+    return {publicId,previousStatus:contest.status,status:next};
+}
+
+async function changeContestStatus({ adminUserId, publicId, status, reason, settlementNotes, outcomes, practice = false }) {
+    if (practice) return changePracticeStatus({ adminUserId, publicId, status, reason });
     const nextStatus = String(status || "").toUpperCase();
     if (!CONTEST_STATUSES.has(nextStatus)) throw operationalError(400, "Invalid contest status");
     const client = await pool.connect();

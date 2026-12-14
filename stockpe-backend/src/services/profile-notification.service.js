@@ -59,11 +59,11 @@ async function notifyContestCreated(client, contest) {
         type: "CONTEST_CREATED", title: "New contest scheduled",
         message: `${contest.title} opens at ${new Date(contest.opensAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}.`,
         metadata: { publicId: contest.publicId, event: "CONTEST_CREATED" }, priority: "NORMAL", deepLink: `/events/${contest.publicId}`,
-        idempotencyKey: `contest:${contest.publicId}:created`,
+        idempotencyKey: `${contest.practice ? "practice-contest" : "contest"}:${contest.publicId}:created`,
     });
 }
 
-async function notifyContestLifecycle(publicId, status) {
+async function notifyContestLifecycle(publicId, status, { practice = false } = {}) {
     const definitions = {
         OPEN: { title: "Contest is open", message: "is now accepting predictions.", priority: "HIGH" },
         LIVE: { title: "Predictions are closed", message: "is now live.", priority: "NORMAL" },
@@ -75,12 +75,12 @@ async function notifyContestLifecycle(publicId, status) {
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const contest = await client.query("SELECT title FROM demo_dashboard_contests WHERE public_id=$1", [publicId]);
+        const contest = await client.query(practice ? "SELECT title FROM practice.contests WHERE public_id=$1" : "SELECT title FROM demo_dashboard_contests WHERE public_id=$1", [publicId]);
         if (!contest.rowCount) { await client.query("ROLLBACK"); return []; }
         const ids = await createForVerifiedUsers(client, {
             type: `CONTEST_${status}`, title: definition.title, message: `${contest.rows[0].title} ${definition.message}`,
             metadata: { publicId, event: `CONTEST_${status}` }, priority: definition.priority, deepLink: `/events/${publicId}`,
-            idempotencyKey: `contest:${publicId}:${status.toLowerCase()}`,
+            idempotencyKey: `${practice ? "practice-contest" : "contest"}:${publicId}:${status.toLowerCase()}`,
         });
         await client.query("COMMIT");
         return ids;
