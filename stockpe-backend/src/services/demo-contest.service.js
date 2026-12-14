@@ -185,8 +185,24 @@ async function joinPracticeLocked(client, { userId, publicId, predictionValue })
     });
 }
 
-async function getMyDemoContests({ userId, status = "ALL" }) {
+async function getMyDemoContests({ userId, status = "ALL", practice = false }) {
     const requested = String(status).toUpperCase();
+    if (practice) {
+        if (!["ALL", "ACTIVE", "WON", "LOST", "CANCELLED"].includes(requested)) throw operationalError(400, "Invalid contest status");
+        const values = requested === "ALL" ? [userId] : [userId, requested];
+        const clause = requested === "ALL" ? "" : "AND entry.status = $2";
+        const result = await pool.query(
+            `SELECT entry.id, entry.status, entry.entry_atomic::text AS entry_credits,
+                    entry.prediction_value, entry.reward_atomic::text AS reward_credits,
+                    entry.settlement_rank, entry.joined_at, entry.settled_at,
+                    'DEMO_USDT' AS currency, contest.public_id, contest.title, contest.settlement_value
+             FROM practice.contest_entries entry JOIN practice.contests contest ON contest.id = entry.contest_id
+             WHERE entry.user_id = $1 ${clause} ORDER BY entry.joined_at DESC, entry.id DESC`, values);
+        return { status: requested, entries: result.rows.map(row => ({ ...row,
+            entry_credits: formatAtomicUsdt(row.entry_credits),
+            reward_credits: formatAtomicUsdt(row.reward_credits),
+            demo_usdt_reward: formatAtomicUsdt(row.reward_credits) })) };
+    }
     if (!["ALL", "ACTIVE", "WON", "LOST"].includes(requested)) throw operationalError(400, "status must be ALL, ACTIVE, WON, or LOST");
     const values = requested === "ALL" ? [userId] : [userId, requested];
     const clause = requested === "ALL" ? "" : "AND entry.status = $2";
