@@ -91,16 +91,30 @@ test("contest listing validates bounded query parameters before database access"
 });
 
 test("contest listing uses parameterized search, stable ordering, and pagination", async () => {
-    queryCalls.length = 0;
+        queryCalls.length = 0;
 
-    const result = await listWebContests({
-        status: "open",
-        q: "NIFTY_50%",
-        page: "2",
-        pageSize: "10",
-    });
+        const result = await listWebContests({
+            status: "open",
+            q: "NIFTY_50%",
+            page: "2",
+            pageSize: "10",
+        });
 
-    assert.equal(queryCalls.length, 2);
+        assert.equal(queryCalls.length, 2);
+        assert.match(
+        queryCalls[0].sql,
+        /FROM demo_usdt_contests AS demo_usdt/
+        );
+
+        assert.match(
+            queryCalls[1].sql,
+            /INNER JOIN demo_usdt_contests AS demo_usdt_amounts/
+        );
+
+        assert.match(
+            queryCalls[1].sql,
+            /FROM demo_usdt_contests AS demo_usdt/
+        );
     assert.deepEqual(queryCalls[0].values, [
         "OPEN",
         "%NIFTY\\_50\\%%",
@@ -136,6 +150,7 @@ test("contest listing uses parameterized search, stable ordering, and pagination
     assert.equal(result.contests[0].market.provider, "licensed-provider");
 });
 
+
 test("contest details validate public IDs and return only serialized public fields", async () => {
     queryCalls.length = 0;
 
@@ -143,6 +158,7 @@ test("contest details validate public IDs and return only serialized public fiel
         () => getWebContestByPublicId("../invalid"),
         { code: "VALIDATION_ERROR" }
     );
+
     assert.equal(queryCalls.length, 0);
 
     await assert.rejects(
@@ -153,9 +169,28 @@ test("contest details validate public IDs and return only serialized public fiel
     const contest = await getWebContestByPublicId("nifty-50-closing");
 
     assert.equal(queryCalls.length, 2);
-    assert.deepEqual(queryCalls[1].values, ["nifty-50-closing"]);
-    assert.match(queryCalls[1].sql, /contest\.status <> 'DRAFT'/);
+
+    assert.deepEqual(queryCalls[1].values, [
+        "nifty-50-closing"
+    ]);
+
+    assert.match(
+        queryCalls[1].sql,
+        /contest\.status <> 'DRAFT'/
+    );
+
+    assert.match(
+        queryCalls[1].sql,
+        /INNER JOIN demo_usdt_contests AS demo_usdt_amounts/
+    );
+
     assert.equal(contest.publicId, "nifty-50-closing");
     assert.equal(contest.mode, "practice");
-    assert.equal(Object.hasOwn(contest, "internalProviderToken"), false);
+    assert.equal(contest.entryFee.currency, "DEMO_USDT");
+    assert.equal(contest.prizePool.currency, "DEMO_USDT");
+
+    assert.equal(
+        Object.hasOwn(contest, "internalProviderToken"),
+        false
+    );
 });

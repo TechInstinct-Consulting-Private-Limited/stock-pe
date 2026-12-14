@@ -111,16 +111,9 @@ function toNullableNumber(value) {
 }
 
 function serializeContest(row) {
-    const isDemoUsdt = row.demo_usdt === true || row.demo_usdt === "t";
-    const currency = isDemoUsdt
-        ? "DEMO_USDT"
-        : "DEMO_CREDITS";
-    const entryFee = isDemoUsdt
-        ? Number(row.entry_atomic) / 1_000_000
-        : Number(row.entry_credits);
-    const prizePool = isDemoUsdt
-        ? Number(row.prize_pool_atomic) / 1_000_000
-        : Number(row.prize_pool_credits);
+    const currency = "DEMO_USDT";
+    const entryFee = Number(row.entry_atomic) / 1_000_000;
+    const prizePool = Number(row.prize_pool_atomic) / 1_000_000;
     const capacity = Number(row.player_capacity);
     const players = Number(row.player_count);
 
@@ -174,6 +167,11 @@ function serializeContest(row) {
 function buildListFilters({ status, search }) {
     const conditions = [
         "contest.status IN ('SOON', 'OPEN', 'LIVE')",
+        `EXISTS (
+            SELECT 1
+            FROM demo_usdt_contests AS demo_usdt
+            WHERE demo_usdt.contest_id = contest.id
+        )`,
     ];
     const values = [];
 
@@ -205,8 +203,6 @@ const CONTEST_SELECT = `
         contest.question,
         contest.status,
         contest.contest_type,
-        contest.entry_credits,
-        contest.prize_pool_credits,
         contest.player_capacity,
         contest.opens_at,
         contest.live_at,
@@ -219,11 +215,6 @@ const CONTEST_SELECT = `
         instrument.exchange AS instrument_exchange,
         instrument.category AS instrument_category,
         COALESCE(entry_counts.player_count, 0) AS player_count,
-        EXISTS (
-            SELECT 1
-            FROM demo_usdt_contests AS demo_usdt
-            WHERE demo_usdt.contest_id = contest.id
-        ) AS demo_usdt,
         demo_usdt_amounts.entry_atomic,
         demo_usdt_amounts.prize_pool_atomic,
         snapshot.value::TEXT AS current_price,
@@ -242,11 +233,8 @@ const CONTEST_SELECT = `
         WHERE entry.contest_id = contest.id
     ) AS entry_counts ON TRUE
 
-    LEFT JOIN LATERAL (
-        SELECT entry_atomic, prize_pool_atomic
-        FROM demo_usdt_contests AS demo_usdt
-        WHERE demo_usdt.contest_id = contest.id
-    ) AS demo_usdt_amounts ON TRUE
+    INNER JOIN demo_usdt_contests AS demo_usdt_amounts
+        ON demo_usdt_amounts.contest_id = contest.id
 
     LEFT JOIN LATERAL (
         SELECT value, change_percent, provider_key, observed_at

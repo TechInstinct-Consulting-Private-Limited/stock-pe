@@ -47,7 +47,12 @@ function normalizePredictionValue(value) {
     return Math.round(predictionValue * 10000) / 10000;
 }
 
-async function joinDemoContest({ userId, publicId, predictionValue }) {
+    async function joinDemoContest({
+        userId,
+        publicId,
+        predictionValue,
+        requireDemoUsdt = false,
+    }) {
     const normalizedPredictionValue = normalizePredictionValue(predictionValue);
     return withTransaction(async (client) => {
         const contest = await client.query(
@@ -57,13 +62,55 @@ async function joinDemoContest({ userId, publicId, predictionValue }) {
              WHERE public_id = $1 FOR UPDATE`, [publicId]
         );
         if (!contest.rowCount) throw operationalError(404, "Demo contest was not found");
-        const row = contest.rows[0];
-        if (row.status !== "OPEN") throw operationalError(409, "This demo contest is not open for entry");
-        if (row.entry_deadline_passed) throw operationalError(409, "The entry deadline has passed");
-        const entries = await client.query("SELECT COUNT(*)::INTEGER AS count FROM demo_contest_entries WHERE contest_id = $1", [row.id]);
-        if (entries.rows[0].count >= row.player_capacity) throw operationalError(409, "This demo contest is full");
-        const currency = await client.query('SELECT entry_atomic::text FROM demo_usdt_contests WHERE contest_id=$1', [row.id]);
-        if (currency.rowCount && normalizedPredictionValue === null) throw operationalError(400, 'A prediction is required');
+                const row = contest.rows[0];
+
+                const currency = await client.query(
+                    `SELECT entry_atomic::text
+                    FROM demo_usdt_contests
+                    WHERE contest_id = $1
+                    FOR SHARE`,
+                    [row.id]
+                );
+
+                if (requireDemoUsdt && !currency.rowCount) {
+                    throw operationalError(
+                        404,
+                        "Demo contest was not found"
+                    );
+                }
+
+                if (row.status !== "OPEN") {
+                    throw operationalError(
+                        409,
+                        "This demo contest is not open for entry"
+                    );
+                }
+
+                if (row.entry_deadline_passed) {
+                    throw operationalError(
+                        409,
+                        "The entry deadline has passed"
+                    );
+                }
+
+                const entries = await client.query(
+                    "SELECT COUNT(*)::INTEGER AS count FROM demo_contest_entries WHERE contest_id = $1",
+                    [row.id]
+                );
+
+                if (entries.rows[0].count >= row.player_capacity) {
+                    throw operationalError(
+                        409,
+                        "This demo contest is full"
+                    );
+                }
+
+                if (currency.rowCount && normalizedPredictionValue === null) {
+                    throw operationalError(
+                        400,
+                        "A prediction is required"
+                    );
+                }
         if (!currency.rowCount) {
             const account = await ensureAccount(client, userId);
             if (account.available_credits < row.entry_credits) throw operationalError(409, "Insufficient demo credits");
