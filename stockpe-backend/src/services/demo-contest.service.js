@@ -1,6 +1,7 @@
 const pool = require("../config/database");
 const { createNotification } = require("./profile-notification.service");
 const { reserveDemoUsdt } = require('./demo-usdt.service');
+const { ensurePracticeWallet, reservePracticeEntry, formatAtomicUsdt } = require('./practice/wallet.service');
 
 async function withTransaction(work) {
     const client = await pool.connect();
@@ -47,12 +48,57 @@ function normalizePredictionValue(value) {
     return Math.round(predictionValue * 10000) / 10000;
 }
 
+function normalizePracticePrediction(value) {
+    if (typeof value !== "string" && typeof value !== "number") throw operationalError(400, "A prediction is required");
+    const text = String(value).trim();
+    if (!/^\d{1,16}(?:\.\d{1,4})?$/.test(text) || !/[1-9]/.test(text)) {
+        throw operationalError(400, "predictionValue must be positive with up to 4 decimal places");
+    }
+    return text;
+}
+
+async function joinPracticeLocked(client, { userId, publicId, predictionValue }) {
+    const contest = await client.query(
+        `SELECT id, title, entry_atomic::text, status, player_capacity, player_count,
+                (opens_at > clock_timestamp()) AS not_started,
+                (COALESCE(live_at, closes_at) <= clock_timestamp()) AS entry_deadline_passed
+         FROM practice.contests WHERE public_id=$1 FOR UPDATE`, [publicId]);
+    if (!contest.rowCount) throw operationalError(404, "Demo contest was not found");
+    const row = contest.rows[0];
+    if (row.status !== "OPEN" || row.not_started) throw operationalError(409, "This demo contest is not open for entry");
+    if (row.entry_deadline_passed) throw operationalError(409, "The entry deadline has passed");
+    const existing = await client.query("SELECT 1 FROM practice.contest_entries WHERE contest_id=$1 AND user_id=$2", [row.id, userId]);
+    if (existing.rowCount) throw operationalError(409, "You have already joined this demo contest");
+    const entries = await client.query("SELECT COUNT(*)::integer AS count FROM practice.contest_entries WHERE contest_id=$1", [row.id]);
+    if (Number(entries.rows[0].count) !== Number(row.player_count)) throw operationalError(409, "Contest participant count is inconsistent");
+    if (Number(row.player_count) >= Number(row.player_capacity)) throw operationalError(409, "This demo contest is full");
+    const entry = await client.query(
+        `INSERT INTO practice.contest_entries (contest_id,user_id,entry_atomic,prediction_value)
+         VALUES ($1,$2,$3,$4) ON CONFLICT (contest_id,user_id) DO NOTHING
+         RETURNING id,status,joined_at,prediction_value`, [row.id,userId,row.entry_atomic,predictionValue]);
+    if (!entry.rowCount) throw operationalError(409, "You have already joined this demo contest");
+    await ensurePracticeWallet(client, userId);
+    await reservePracticeEntry(client, { userId, contestId: row.id, entryId: entry.rows[0].id });
+    const updated = await client.query(
+        `UPDATE practice.contests SET player_count=player_count+1,updated_at=NOW()
+         WHERE id=$1 AND player_count < player_capacity AND status='OPEN'
+           AND COALESCE(live_at,closes_at)>clock_timestamp() RETURNING id`, [row.id]);
+    if (!updated.rowCount) throw operationalError(409, "The entry deadline has passed or contest is full");
+    await createNotification(client, { userId, type: "CONTEST_JOINED", title: "Prediction submitted", message: `Your prediction for ${row.title} is active.`, metadata: { contestId: publicId, entryId: entry.rows[0].id } });
+    return { entry: { id: entry.rows[0].id, contestId: publicId, contestTitle: row.title, status: entry.rows[0].status, entryCredits: formatAtomicUsdt(row.entry_atomic), predictionValue: entry.rows[0].prediction_value, joinedAt: entry.rows[0].joined_at } };
+}
+
     async function joinDemoContest({
         userId,
         publicId,
         predictionValue,
         requireDemoUsdt = false,
+        practice = false,
     }) {
+    if (practice) {
+        const normalized = normalizePracticePrediction(predictionValue);
+        return withTransaction(client => joinPracticeLocked(client, { userId, publicId, predictionValue: normalized }));
+    }
     const normalizedPredictionValue = normalizePredictionValue(predictionValue);
     return withTransaction(async (client) => {
         const contest = await client.query(
