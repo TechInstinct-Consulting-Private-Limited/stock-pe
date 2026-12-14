@@ -144,3 +144,25 @@ test("web contest discovery accepts only a trusted BFF and active Web session", 
         },
     });
 });
+
+test("practice wallet and participation endpoints require the trusted BFF and Web session", async () => {
+    const wallet = await fetch(`${baseUrl}/wallet/practice`);
+    assert.equal(wallet.status, 401);
+    assert.equal((await wallet.json()).error.code, "UNAUTHORIZED_CLIENT");
+
+    const participation = await fetch(`${baseUrl}/contests/valid-contest/participation`, {
+        headers: { "X-Web-BFF-Secret": process.env.WEB_BFF_SECRET },
+    });
+    assert.equal(participation.status, 401);
+    assert.equal((await participation.json()).error.code, "AUTH_REQUIRED");
+});
+
+test("practice join rejects unexpected client-controlled fields before domain delegation", async () => {
+    const response = await fetch(`${baseUrl}/contests/valid-contest/join`, {
+        method: "POST",
+        headers: { ...trustedHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ predictionValue: 100, currency: "DEMO_USDT" }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "VALIDATION_ERROR");
+});
