@@ -201,12 +201,19 @@ async function createContest({ adminUserId, input, practice = false }) {
     }
 }
 
-async function createBulkScheduledContests({ adminUserId, input }) {
+async function createBulkScheduledContests({ adminUserId, input, practice = false }) {
     const instrumentCode = String(input.instrumentCode || "").trim().toUpperCase();
-    const entryCredits = Number(input.entryCredits);
-    const prizePoolCredits = Number(input.prizePoolCredits);
+    const practiceAmounts = practice ? validatePracticeCreationAmounts(input) : null;
+    const entryCredits = practice ? null : Number(input.entryCredits);
+    const prizePoolCredits = practice ? null : Number(input.prizePoolCredits);
     const playerCapacity = Number(input.playerCapacity);
-    if (!instrumentCode || ![entryCredits, prizePoolCredits, playerCapacity].every(Number.isInteger)
+    if (practice) {
+        if (!instrumentCode || !["number", "string"].includes(typeof input.playerCapacity) || !/^[1-9]\d*$/.test(String(input.playerCapacity))) {
+            throw operationalError(400, "instrumentCode and positive integer playerCapacity are required");
+        }
+        asPositiveLegacyInteger(input.playerCapacity, "playerCapacity");
+        if (input.excludedDates !== undefined && !Array.isArray(input.excludedDates)) throw operationalError(400, "excludedDates must be an array");
+    } else if (!instrumentCode || ![entryCredits, prizePoolCredits, playerCapacity].every(Number.isInteger)
         || entryCredits <= 0 || prizePoolCredits <= 0 || playerCapacity <= 0) {
         throw operationalError(400, "instrumentCode, entryCredits, prizePoolCredits, and playerCapacity are required");
     }
@@ -227,6 +234,9 @@ async function createBulkScheduledContests({ adminUserId, input }) {
         throw operationalError(error.statusCode || 400, error.message);
     }
 
+    const settlementSource = String(input.settlementSource || "Automatic market snapshot near scheduled close").trim();
+    if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
+    const prizeDistribution = practice ? JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)) : null;
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
@@ -246,18 +256,23 @@ async function createBulkScheduledContests({ adminUserId, input }) {
             const title = `${instrument.rows[0].display_name} ${rule?.label || "Daily Prediction"}`;
             const targetLabel = rule?.targetTime ? `${rule.targetTime} IST` : "scheduled close";
             const question = `Predict the ${instrument.rows[0].display_name} value at ${targetLabel} for ${slot.date}.`;
+            if (practice && !/^[a-z0-9][a-z0-9-]{2,79}$/.test(publicId)) throw operationalError(400, "Invalid publicId");
             const result = await client.query(
-                `INSERT INTO demo_dashboard_contests (
+                practice ? `INSERT INTO practice.contests (
+                    public_id, instrument_id, title, question, status, entry_atomic, prize_pool_atomic,
+                    player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
+                 ) VALUES ($1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,'SCHEDULED',$11,$12,$13,$14)
+                 RETURNING id, public_id, opens_at, live_at, closes_at` : `INSERT INTO demo_dashboard_contests (
                     public_id, instrument_id, title, question, status, entry_credits, prize_pool_credits,
                     player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
                  ) VALUES ($1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,'SCHEDULED',$11,$12,$13,$14)
                  RETURNING id, public_id, opens_at, live_at, closes_at`,
-                [publicId, instrument.rows[0].id, title, question, entryCredits, prizePoolCredits, playerCapacity,
+                [publicId, instrument.rows[0].id, title, question, practice ? practiceAmounts.entryAtomic : entryCredits, practice ? practiceAmounts.prizePoolAtomic : prizePoolCredits, playerCapacity,
                     slot.opensAt, slot.liveAt, slot.closesAt, slot.contestType || "CUSTOM",
-                    String(input.settlementSource || "Automatic market snapshot near scheduled close").trim(),
-                    JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)), index]
+                    settlementSource,
+                    practice ? prizeDistribution : JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)), index]
             );
-            if (input.currency === "DEMO_USDT") {
+            if (!practice && input.currency === "DEMO_USDT") {
                 await client.query(
                     "INSERT INTO demo_usdt_contests (contest_id, entry_atomic, prize_pool_atomic) VALUES ($1,$2,$3)",
                     [result.rows[0].id, toAtomicUsdt(entryCredits).toString(), toAtomicUsdt(prizePoolCredits).toString()]
