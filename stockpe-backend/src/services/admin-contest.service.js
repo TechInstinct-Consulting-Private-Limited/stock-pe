@@ -1,12 +1,14 @@
 const pool = require("../config/database");
 const { createNotification, notifyContestCreated, notifyContestLifecycle } = require("./profile-notification.service");
-const { toAtomicUsdt } = require('./wallet-ledger.service');
+const { toAtomicUsdt } = require("../utils/usdt-amount");
 const { settleDemoUsdtEntry, refundDemoUsdtEntry, atomicToDemoUsdt } = require('./demo-usdt.service');
 const { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES } = require('./contest-bulk-schedule.service');
 const { calculateRankRewards, normalizePrizeDistribution } = require('./prize-distribution.service');
 
 const CONTEST_STATUSES = new Set(["DRAFT", "SOON", "OPEN", "LIVE", "CLOSED", "SETTLED", "CANCELLED"]);
 const CONTEST_TYPES = new Set(["CUSTOM", "DAY_OPEN", "ONE_HOUR", "MIDDAY", "CLOSING", "NEXT_DAY_CLOSE"]);
+const MAX_POSTGRES_INTEGER = 2147483647;
+const MAX_POSTGRES_BIGINT = 9223372036854775807n;
 const TRANSITIONS = {
     DRAFT: new Set(["SOON", "CANCELLED"]),
     SOON: new Set(["OPEN", "CANCELLED"]),
@@ -30,14 +32,45 @@ function asDate(value, fieldName) {
     return date;
 }
 
+function asPositiveLegacyInteger(value, fieldName) {
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_POSTGRES_INTEGER) {
+        throw operationalError(400, `${fieldName} must be a positive integer within PostgreSQL INTEGER limits`);
+    }
+    return parsed;
+}
+
+// This is intentionally not wired into the legacy contest persistence path:
+// demo_dashboard_contests still stores integer credit columns. Practice schema
+// integration can reuse this exact atomic validator without converting values.
+function validatePracticeUsdtContestAmounts({ entryAmount, prizePoolAmount }) {
+    function asAtomic(value, fieldName) {
+        let atomic;
+        try {
+            atomic = toAtomicUsdt(value);
+        } catch {
+            throw operationalError(400, `${fieldName} must be a positive USDT amount with up to 6 decimal places`);
+        }
+        if (atomic > MAX_POSTGRES_BIGINT) {
+            throw operationalError(400, `${fieldName} exceeds PostgreSQL BIGINT limits`);
+        }
+        return atomic.toString();
+    }
+
+    return {
+        entryAtomic: asAtomic(entryAmount, "entryAmount"),
+        prizePoolAtomic: asAtomic(prizePoolAmount, "prizePoolAmount"),
+    };
+}
+
 function validateContestInput(input) {
     const title = String(input.title || "").trim();
     const question = String(input.question || "").trim();
     const publicId = String(input.publicId || "").trim().toLowerCase();
     const instrumentCode = String(input.instrumentCode || "").trim().toUpperCase();
-    const entryCredits = Number(input.entryCredits);
-    const prizePoolCredits = Number(input.prizePoolCredits);
-    const playerCapacity = Number(input.playerCapacity);
+    const entryCredits = asPositiveLegacyInteger(input.entryCredits, "entryCredits");
+    const prizePoolCredits = asPositiveLegacyInteger(input.prizePoolCredits, "prizePoolCredits");
+    const playerCapacity = asPositiveLegacyInteger(input.playerCapacity, "playerCapacity");
     const opensAt = asDate(input.opensAt, "opensAt");
     const closesAt = asDate(input.closesAt, "closesAt");
     const lifecycleMode = String(input.lifecycleMode || "MANUAL").trim().toUpperCase();
@@ -47,9 +80,6 @@ function validateContestInput(input) {
 
     if (!title || !question || !instrumentCode || !/^[a-z0-9-]{3,80}$/.test(publicId)) {
         throw operationalError(400, "title, question, instrumentCode, and a valid publicId are required");
-    }
-    if (![entryCredits, prizePoolCredits, playerCapacity].every(Number.isInteger) || entryCredits <= 0 || prizePoolCredits <= 0 || playerCapacity <= 0) {
-        throw operationalError(400, "entryCredits, prizePoolCredits, and playerCapacity must be positive integers");
     }
     if (!["MANUAL", "SCHEDULED"].includes(lifecycleMode)) throw operationalError(400, "lifecycleMode must be MANUAL or SCHEDULED");
     if (!CONTEST_TYPES.has(contestType)) throw operationalError(400, "Invalid contestType");
@@ -548,4 +578,4 @@ async function getContestDetails(publicId) {
     return { contest: contestResult.rows[0], timeline: timelineResult.rows, entries: await getContestEntries(publicId) };
 }
 
-module.exports = { autoSettleScheduledContests, calculateWinnerRewards, changeContestStatus, createBulkScheduledContests, createContest, getContestDetails, getContestEntries, listContests, settleContest, updateContest };
+module.exports = { autoSettleScheduledContests, calculateWinnerRewards, changeContestStatus, createBulkScheduledContests, createContest, getContestDetails, getContestEntries, listContests, settleContest, updateContest, validateContestInput, validatePracticeUsdtContestAmounts };
