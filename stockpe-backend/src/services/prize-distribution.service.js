@@ -184,3 +184,10 @@ function calculatePracticeRankRewards(entries, finalValue, prizePoolAmount, dist
     return entries.map(e=>results.get(e.id));
 }
 module.exports.calculatePracticeRankRewards=calculatePracticeRankRewards;
+
+// Persist only JSON-safe validated fields, never internal BigInt weights.
+module.exports.normalizePracticePrizeDistribution = (distribution) => practiceRules(distribution).map(({label,startRank,endRank,bps}) => ({label:label.trim(),startRank,endRank,percent:Number(bps)/100}));
+module.exports.normalizePracticeSettlementValue = (value) => {
+    const atomic = practicePrice(value);
+    return `${atomic / 10000n}.${String(atomic % 10000n).padStart(4, '0')}`;
+};

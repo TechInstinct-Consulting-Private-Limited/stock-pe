@@ -1,10 +1,10 @@
 const pool = require("../config/database");
 const { createNotification, notifyContestCreated, notifyContestLifecycle } = require("./profile-notification.service");
-const { formatAtomicUsdt } = require("./practice/wallet.service");
+const { formatAtomicUsdt, settlePracticeEntry } = require("./practice/wallet.service");
 const { toAtomicUsdt } = require("../utils/usdt-amount");
 const { settleDemoUsdtEntry, refundDemoUsdtEntry, atomicToDemoUsdt } = require('./demo-usdt.service');
 const { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES } = require('./contest-bulk-schedule.service');
-const { calculateRankRewards, normalizePrizeDistribution } = require('./prize-distribution.service');
+const { calculateRankRewards, normalizePrizeDistribution, calculatePracticeRankRewards, normalizePracticePrizeDistribution, normalizePracticeSettlementValue } = require('./prize-distribution.service');
 
 const CONTEST_STATUSES = new Set(["DRAFT", "SOON", "OPEN", "LIVE", "CLOSED", "SETTLED", "CANCELLED"]);
 const CONTEST_TYPES = new Set(["CUSTOM", "DAY_OPEN", "ONE_HOUR", "MIDDAY", "CLOSING", "NEXT_DAY_CLOSE"]);
@@ -98,7 +98,7 @@ function validateContestInput(input, { practice = false } = {}) {
     const lifecycleMode = String(input.lifecycleMode || "MANUAL").trim().toUpperCase();
     const contestType = String(input.contestType || "CUSTOM").trim().toUpperCase();
     const liveAt = lifecycleMode === "SCHEDULED" ? asDate(input.liveAt, "liveAt") : null;
-    const prizeDistribution = normalizePrizeDistribution(input.prizeDistribution);
+    const prizeDistribution = (practice ? normalizePracticePrizeDistribution : normalizePrizeDistribution)(input.prizeDistribution);
 
     if (!title || !question || !instrumentCode || !/^[a-z0-9-]{3,80}$/.test(publicId)) {
         throw operationalError(400, "title, question, instrumentCode, and a valid publicId are required");
@@ -250,7 +250,7 @@ async function createBulkScheduledContests({ adminUserId, input, practice = fals
 
     const settlementSource = String(input.settlementSource || "Automatic market snapshot near scheduled close").trim();
     if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
-    const prizeDistribution = practice ? JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)) : null;
+    const prizeDistribution = practice ? JSON.stringify(normalizePracticePrizeDistribution(input.prizeDistribution)) : null;
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
@@ -417,26 +417,71 @@ async function settleLockedContest({ client, contest, publicId, finalValue, sett
     return { winnerCount, totalRewardCredits };
 }
 
-async function settleContest({ adminUserId, publicId, closingValue, settlementNotes }) {
-    const finalValue = Number(closingValue);
-    if (!Number.isFinite(finalValue) || finalValue <= 0) throw operationalError(400, "closingValue must be a positive number");
+// Caller owns the transaction and holds the contest row lock.
+async function settleLockedPracticeContest({ client, contest, publicId, finalValue, settlementNotes }) {
+    const entries = await client.query(
+        `SELECT id, user_id, status, prediction_value::text, joined_at
+         FROM practice.contest_entries WHERE contest_id=$1
+         ORDER BY user_id, id FOR UPDATE`, [contest.id]);
+    if (entries.rows.length !== Number(contest.player_count) || entries.rows.some(entry => entry.status !== 'ACTIVE')) {
+        throw operationalError(409, "Practice contest participant state is inconsistent");
+    }
+    const rewards = calculatePracticeRankRewards(entries.rows, finalValue, contest.prize_pool_atomic, contest.prize_distribution);
+    const total = rewards.reduce((sum, result) => sum + result.reward, 0n);
+    if (total !== (entries.rows.length ? BigInt(contest.prize_pool_atomic) : 0n)) {
+        throw operationalError(409, "Practice prize allocation is inconsistent");
+    }
+    // Ranking returns the original user-ID order, keeping wallet locks consistent.
+    for (const { entry, rank, reward, isWinner } of rewards) {
+        const updated = await client.query(
+            `UPDATE practice.contest_entries SET status=$1,reward_atomic=$2,settlement_rank=$3,settled_at=NOW()
+             WHERE id=$4 AND contest_id=$5 AND status='ACTIVE' RETURNING id`,
+            [isWinner ? 'WON' : 'LOST', reward.toString(), rank, entry.id, contest.id]);
+        if (updated.rowCount !== 1) throw operationalError(409, "Practice entry already finalized");
+        const result = await settlePracticeEntry(client, { userId: entry.user_id, contestId: contest.id, entryId: entry.id });
+        if (!result.settlementPerformed) throw operationalError(409, "Practice entry already settled");
+        const exactReward = formatAtomicUsdt(reward);
+        // Remove unnecessary trailing zeros without rounding the actual reward.
+        const displayReward = exactReward.replace(/0+$/, '').replace(/\.$/, '');
+        await createNotification(client, {
+            userId: entry.user_id, type: isWinner ? 'CONTEST_WON' : 'CONTEST_LOST',
+            title: isWinner ? 'Contest result: You won' : 'Contest result: Not this time',
+            message: isWinner ? `Your reward is ${displayReward} Demo USDT.` : 'Your contest prediction has been settled.',
+            metadata: { publicId, rank, rewardCredits: exactReward, closingValue: finalValue, environment: 'DEMO_ONLY' },
+        });
+    }
+    const updated = await client.query(
+        `UPDATE practice.contests SET status='SETTLED',settled_at=NOW(),settlement_value=$1,
+         settlement_notes=$2,updated_at=NOW() WHERE id=$3 AND status='CLOSED' RETURNING id`,
+        [finalValue, String(settlementNotes || '').trim() || null, contest.id]);
+    if (updated.rowCount !== 1) throw operationalError(409, "Practice contest already finalized");
+    return { winnerCount: rewards.filter(result => result.isWinner).length, totalRewardCredits: formatAtomicUsdt(total) };
+}
+
+async function settleContest({ adminUserId, publicId, closingValue, settlementNotes, practice = false }) {
+    const finalValue = practice ? normalizePracticeSettlementValue(closingValue) : Number(closingValue);
+    if (!practice && (!Number.isFinite(finalValue) || finalValue <= 0)) throw operationalError(400, "closingValue must be a positive number");
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const contestResult = await client.query(
-            `SELECT id, status, prize_pool_credits, prize_distribution FROM demo_dashboard_contests
+            practice ? `SELECT id, status, prize_pool_atomic::text, prize_distribution, player_count FROM practice.contests
+             WHERE public_id=$1 FOR UPDATE` : `SELECT id, status, prize_pool_credits, prize_distribution FROM demo_dashboard_contests
              WHERE public_id=$1 FOR UPDATE`, [publicId]
         );
         if (!contestResult.rowCount) throw operationalError(404, "Demo contest was not found");
         const contest = contestResult.rows[0];
         if (contest.status !== "CLOSED") throw operationalError(409, "Only CLOSED contests can be settled");
 
-        const settlement = await settleLockedContest({ client, contest, publicId, finalValue, settlementNotes });
+        const settlement = await (practice ? settleLockedPracticeContest : settleLockedContest)({ client, contest, publicId, finalValue, settlementNotes });
         await audit(client, adminUserId, "CONTEST_SETTLED", contest.id, {
             publicId, closingValue: finalValue, winnerCount: settlement.winnerCount,
         });
+        if (practice) await client.query(
+            `INSERT INTO practice.contest_lifecycle_events (contest_id,previous_status,next_status,trigger_source,actor_user_id)
+             VALUES ($1,'CLOSED','SETTLED','ADMIN',$2)`, [contest.id, adminUserId]);
         await client.query("COMMIT");
-        try { await notifyContestLifecycle(publicId, "SETTLED"); }
+        try { if (!practice) await notifyContestLifecycle(publicId, "SETTLED"); }
         catch (notificationError) { console.error(`[Notifications] Settlement notification skipped for ${publicId}:`, notificationError.message); }
         return { publicId, closingValue: finalValue, winnerCount: settlement.winnerCount, status: "SETTLED" };
     } catch (error) {
