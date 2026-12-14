@@ -63,13 +63,34 @@ function validatePracticeUsdtContestAmounts({ entryAmount, prizePoolAmount }) {
     };
 }
 
-function validateContestInput(input) {
+// Internal migration path only. Existing Admin requests keep their current contract.
+function validatePracticeCreationAmounts(input) {
+    if (input.currency !== "DEMO_USDT") {
+        throw operationalError(400, "Practice contests require DEMO_USDT");
+    }
+    function exactAmount(value, field) {
+        if (typeof value !== "string" && !Number.isSafeInteger(value)) {
+            throw operationalError(400, `${field} must be a decimal string or safe integer`);
+        }
+        return value;
+    }
+    return validatePracticeUsdtContestAmounts({
+        entryAmount: exactAmount(input.entryCredits, "entryCredits"),
+        prizePoolAmount: exactAmount(input.prizePoolCredits, "prizePoolCredits"),
+    });
+}
+
+function validateContestInput(input, { practice = false } = {}) {
     const title = String(input.title || "").trim();
     const question = String(input.question || "").trim();
     const publicId = String(input.publicId || "").trim().toLowerCase();
     const instrumentCode = String(input.instrumentCode || "").trim().toUpperCase();
-    const entryCredits = asPositiveLegacyInteger(input.entryCredits, "entryCredits");
-    const prizePoolCredits = asPositiveLegacyInteger(input.prizePoolCredits, "prizePoolCredits");
+    const amounts = practice
+        ? validatePracticeCreationAmounts(input)
+        : {
+            entryCredits: asPositiveLegacyInteger(input.entryCredits, "entryCredits"),
+            prizePoolCredits: asPositiveLegacyInteger(input.prizePoolCredits, "prizePoolCredits"),
+        };
     const playerCapacity = asPositiveLegacyInteger(input.playerCapacity, "playerCapacity");
     const opensAt = asDate(input.opensAt, "opensAt");
     const closesAt = asDate(input.closesAt, "closesAt");
@@ -86,7 +107,7 @@ function validateContestInput(input) {
     if (closesAt <= opensAt) throw operationalError(400, "closesAt must be after opensAt");
     if (lifecycleMode === "SCHEDULED" && (liveAt <= opensAt || liveAt >= closesAt)) throw operationalError(400, "liveAt must be after opensAt and before closesAt");
 
-    return { title, question, publicId, instrumentCode, entryCredits, prizePoolCredits, playerCapacity, opensAt, liveAt, closesAt, lifecycleMode, contestType, prizeDistribution };
+    return { title, question, publicId, instrumentCode, ...amounts, playerCapacity, opensAt, liveAt, closesAt, lifecycleMode, contestType, prizeDistribution };
 }
 
 async function audit(client, adminUserId, action, contestId, metadata = {}) {
@@ -118,9 +139,19 @@ async function listContests({ status = "ALL" }) {
     return result.rows;
 }
 
-async function createContest({ adminUserId, input }) {
-    const contest = validateContestInput(input);
+async function createContest({ adminUserId, input, practice = false }) {
+    const contest = validateContestInput(input, { practice });
+    if (practice && (typeof input.playerCapacity !== "number" && typeof input.playerCapacity !== "string" || !/^[1-9]\d*$/.test(String(input.playerCapacity)))) {
+        throw operationalError(400, "playerCapacity must be a positive integer");
+    }
+    if (practice && !/^[a-z0-9][a-z0-9-]{2,79}$/.test(contest.publicId)) {
+        throw operationalError(400, "Invalid publicId");
+    }
+    if (practice && input.displayOrder !== undefined && (!Number.isInteger(input.displayOrder) || input.displayOrder < -2147483648 || input.displayOrder > MAX_POSTGRES_INTEGER)) {
+        throw operationalError(400, "Invalid displayOrder");
+    }
     const settlementSource = String(input.settlementSource || "Demo market reference").trim();
+    if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
     const requestedStatus = String(input.status || "DRAFT").toUpperCase();
     if (!new Set(["DRAFT", "SOON"]).has(requestedStatus)) throw operationalError(400, "New contests must start as DRAFT or SOON");
     // Scheduled contests are published into SOON immediately. The scheduler alone
@@ -132,17 +163,24 @@ async function createContest({ adminUserId, input }) {
         await client.query("BEGIN");
         const instrument = await client.query("SELECT id FROM market_instruments WHERE code = $1 AND is_active = TRUE", [contest.instrumentCode]);
         if (!instrument.rowCount) throw operationalError(400, "Active instrument was not found");
+        // Both storage paths share validation, transaction, audit and notification logic.
+        // The Practice path is not selected by any existing HTTP controller.
         const result = await client.query(
-            `INSERT INTO demo_dashboard_contests (
+            practice ? `INSERT INTO practice.contests (
+                public_id, instrument_id, title, question, status, entry_atomic,
+                prize_pool_atomic, player_capacity, opens_at, live_at, closes_at,
+                lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             RETURNING id, public_id, status` : `INSERT INTO demo_dashboard_contests (
                 public_id, instrument_id, title, question, status, entry_credits, prize_pool_credits,
                 player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
              RETURNING id, public_id, status`,
-            [contest.publicId, instrument.rows[0].id, contest.title, contest.question, status, contest.entryCredits,
-                contest.prizePoolCredits, contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType, settlementSource,
+            [contest.publicId, instrument.rows[0].id, contest.title, contest.question, status, practice ? contest.entryAtomic : contest.entryCredits,
+                practice ? contest.prizePoolAtomic : contest.prizePoolCredits, contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType, settlementSource,
                 JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0]
         );
-        if (input.currency === 'DEMO_USDT') {
+        if (!practice && input.currency === 'DEMO_USDT') {
             await client.query(
                 `INSERT INTO demo_usdt_contests (contest_id, entry_atomic, prize_pool_atomic) VALUES ($1,$2,$3)`,
                 [result.rows[0].id, toAtomicUsdt(input.entryCredits).toString(), toAtomicUsdt(input.prizePoolCredits).toString()]
