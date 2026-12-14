@@ -1,5 +1,6 @@
 const pool = require("../config/database");
 const { createNotification, notifyContestCreated, notifyContestLifecycle } = require("./profile-notification.service");
+const { formatAtomicUsdt } = require("./practice/wallet.service");
 const { toAtomicUsdt } = require("../utils/usdt-amount");
 const { settleDemoUsdtEntry, refundDemoUsdtEntry, atomicToDemoUsdt } = require('./demo-usdt.service');
 const { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES } = require('./contest-bulk-schedule.service');
@@ -118,13 +119,26 @@ async function audit(client, adminUserId, action, contestId, metadata = {}) {
     );
 }
 
-async function listContests({ status = "ALL" }) {
+function formatPracticeContestRow(row) {
+    return { ...row, entry_credits: formatAtomicUsdt(row.entry_credits), prize_pool_credits: formatAtomicUsdt(row.prize_pool_credits) };
+}
+
+async function listContests({ status = "ALL", practice = false }) {
     const requested = String(status).toUpperCase();
     if (requested !== "ALL" && !CONTEST_STATUSES.has(requested)) throw operationalError(400, "Invalid contest status");
     const values = requested === "ALL" ? [] : [requested];
     const where = requested === "ALL" ? "" : "WHERE contest.status = $1";
     const result = await pool.query(
-        `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.entry_credits,
+        practice ? `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.entry_atomic::text AS entry_credits,
+                TRUE AS is_demo_usdt,
+                contest.prize_pool_atomic::text AS prize_pool_credits, contest.prize_distribution, contest.player_capacity,
+                (SELECT COUNT(*)::INTEGER FROM practice.contest_entries entry WHERE entry.contest_id=contest.id) AS player_count, contest.opens_at,
+                contest.live_at, contest.closes_at, contest.lifecycle_mode, contest.contest_type, contest.settlement_source, contest.cancelled_at, contest.cancelled_reason,
+                contest.settled_at, contest.settlement_value, instrument.code AS instrument_code, instrument.display_name AS instrument_name
+         FROM practice.contests contest
+         JOIN market_instruments instrument ON instrument.id = contest.instrument_id
+         ${where}
+         ORDER BY contest.opens_at DESC` : `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.entry_credits,
                 EXISTS (SELECT 1 FROM demo_usdt_contests d WHERE d.contest_id=contest.id) AS is_demo_usdt,
                 contest.prize_pool_credits, contest.prize_distribution, contest.player_capacity,
                 (SELECT COUNT(*)::INTEGER FROM demo_contest_entries entry WHERE entry.contest_id=contest.id) AS player_count, contest.opens_at,
@@ -136,7 +150,7 @@ async function listContests({ status = "ALL" }) {
          ORDER BY contest.opens_at DESC`,
         values
     );
-    return result.rows;
+    return practice ? result.rows.map(formatPracticeContestRow) : result.rows;
 }
 
 async function createContest({ adminUserId, input, practice = false }) {
@@ -598,9 +612,15 @@ async function changeContestStatus({ adminUserId, publicId, status, reason, sett
     }
 }
 
-async function getContestEntries(publicId) {
+async function getContestEntries(publicId, { practice = false } = {}) {
     const result = await pool.query(
-        `SELECT entry.id, entry.status, entry.entry_credits, entry.prediction_value, entry.reward_credits, entry.settlement_rank, entry.joined_at, users.mobile,
+        practice ? `SELECT entry.id, entry.status, entry.entry_atomic::text AS entry_credits, entry.prediction_value, entry.reward_atomic::text AS reward_credits, entry.settlement_rank, entry.joined_at, users.mobile,
+                TRUE AS is_demo_usdt,
+                entry.reward_atomic::text AS demo_usdt_reward
+         FROM practice.contest_entries entry
+         JOIN practice.contests contest ON contest.id=entry.contest_id
+         JOIN users ON users.id=entry.user_id
+         WHERE contest.public_id=$1 ORDER BY entry.joined_at DESC` : `SELECT entry.id, entry.status, entry.entry_credits, entry.prediction_value, entry.reward_credits, entry.settlement_rank, entry.joined_at, users.mobile,
                 EXISTS (SELECT 1 FROM demo_usdt_contests d WHERE d.contest_id=contest.id) AS is_demo_usdt,
                 (SELECT (a.amount_atomic::numeric / 1000000)::text FROM demo_usdt_activity a WHERE a.entry_id=entry.id AND a.activity_type='REWARD') AS demo_usdt_reward
          FROM demo_contest_entries entry
@@ -608,12 +628,29 @@ async function getContestEntries(publicId) {
          JOIN users ON users.id=entry.user_id
          WHERE contest.public_id=$1 ORDER BY entry.joined_at DESC`, [publicId]
     );
-    return result.rows.map((row) => ({ ...row, mobile: `${row.mobile.slice(0, 2)}******${row.mobile.slice(-2)}` }));
+    return result.rows.map((row) => ({ ...row, ...(practice ? { entry_credits: formatAtomicUsdt(row.entry_credits), reward_credits: formatAtomicUsdt(row.reward_credits), demo_usdt_reward: formatAtomicUsdt(row.demo_usdt_reward) } : {}), mobile: `${row.mobile.slice(0, 2)}******${row.mobile.slice(-2)}` }));
 }
 
-async function getContestDetails(publicId) {
+async function getContestDetails(publicId, { practice = false } = {}) {
     const contestResult = await pool.query(
-        `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.lifecycle_mode, contest.contest_type,
+        practice ? `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.lifecycle_mode, contest.contest_type,
+                TRUE AS is_demo_usdt,
+                contest.entry_atomic::text AS entry_credits, contest.prize_pool_atomic::text AS prize_pool_credits, contest.prize_distribution, contest.player_capacity,
+                (SELECT COUNT(*)::INTEGER FROM practice.contest_entries entry WHERE entry.contest_id=contest.id) AS player_count,
+                contest.created_at, contest.opens_at, contest.live_at, contest.closes_at, contest.settled_at,
+                contest.settlement_value::TEXT AS settlement_value, contest.settlement_source, contest.settlement_notes,
+                instrument.code AS instrument_code, instrument.display_name AS instrument_name,
+                snapshot.value::TEXT AS market_value, snapshot.change_percent::TEXT AS market_change_percent,
+                snapshot.observed_at AS market_observed_at, snapshot.provider_key AS market_provider
+         FROM practice.contests contest
+         JOIN market_instruments instrument ON instrument.id=contest.instrument_id
+         LEFT JOIN LATERAL (
+            SELECT value, change_percent, observed_at, provider_key
+            FROM market_price_snapshots
+            WHERE instrument_id=contest.instrument_id
+            ORDER BY observed_at DESC LIMIT 1
+         ) snapshot ON TRUE
+         WHERE contest.public_id=$1` : `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.lifecycle_mode, contest.contest_type,
                 EXISTS (SELECT 1 FROM demo_usdt_contests d WHERE d.contest_id=contest.id) AS is_demo_usdt,
                 contest.entry_credits, contest.prize_pool_credits, contest.prize_distribution, contest.player_capacity,
                 (SELECT COUNT(*)::INTEGER FROM demo_contest_entries entry WHERE entry.contest_id=contest.id) AS player_count,
@@ -635,13 +672,16 @@ async function getContestDetails(publicId) {
     );
     if (!contestResult.rowCount) throw operationalError(404, "Demo contest was not found");
     const timelineResult = await pool.query(
-        `SELECT previous_status, next_status, trigger_source, occurred_at
+        practice ? `SELECT previous_status, next_status, trigger_source, occurred_at
+         FROM practice.contest_lifecycle_events event
+         JOIN practice.contests contest ON contest.id=event.contest_id
+         WHERE contest.public_id=$1 ORDER BY occurred_at ASC` : `SELECT previous_status, next_status, trigger_source, occurred_at
          FROM demo_contest_lifecycle_events event
          JOIN demo_dashboard_contests contest ON contest.id=event.contest_id
          WHERE contest.public_id=$1 ORDER BY occurred_at ASC`,
         [publicId]
     );
-    return { contest: contestResult.rows[0], timeline: timelineResult.rows, entries: await getContestEntries(publicId) };
+    return { contest: practice ? formatPracticeContestRow(contestResult.rows[0]) : contestResult.rows[0], timeline: timelineResult.rows, entries: await getContestEntries(publicId, { practice }) };
 }
 
 module.exports = { autoSettleScheduledContests, calculateWinnerRewards, changeContestStatus, createBulkScheduledContests, createContest, getContestDetails, getContestEntries, listContests, settleContest, updateContest, validateContestInput, validatePracticeUsdtContestAmounts };
