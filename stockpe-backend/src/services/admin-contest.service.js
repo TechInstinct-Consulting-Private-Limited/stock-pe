@@ -293,23 +293,36 @@ async function createBulkScheduledContests({ adminUserId, input, practice = fals
     }
 }
 
-async function updateContest({ adminUserId, publicId, input }) {
+async function updateContest({ adminUserId, publicId, input, practice = false }) {
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const existing = await client.query("SELECT id, status, lifecycle_mode, live_at, contest_type, prize_distribution FROM demo_dashboard_contests WHERE public_id = $1 FOR UPDATE", [publicId]);
+        const existing = await client.query(practice
+            ? "SELECT id, status, lifecycle_mode, live_at, contest_type, prize_distribution, player_count FROM practice.contests WHERE public_id = $1 FOR UPDATE"
+            : "SELECT id, status, lifecycle_mode, live_at, contest_type, prize_distribution FROM demo_dashboard_contests WHERE public_id = $1 FOR UPDATE", [publicId]);
         if (!existing.rowCount) throw operationalError(404, "Demo contest was not found");
         if (!["DRAFT", "SOON"].includes(existing.rows[0].status)) throw operationalError(409, "Only DRAFT or SOON contests can be edited");
-        const contest = validateContestInput({ ...input, publicId, lifecycleMode: input.lifecycleMode || existing.rows[0].lifecycle_mode, contestType: input.contestType || existing.rows[0].contest_type, liveAt: input.liveAt || existing.rows[0].live_at, prizeDistribution: input.prizeDistribution || existing.rows[0].prize_distribution });
+        if (practice) {
+            const entries = await client.query("SELECT 1 FROM practice.contest_entries WHERE contest_id=$1 LIMIT 1", [existing.rows[0].id]);
+            if (entries.rowCount || Number(existing.rows[0].player_count) !== 0) throw operationalError(409, "Contests with participants cannot be edited");
+            if (!["number", "string"].includes(typeof input.playerCapacity) || !/^[1-9]\d*$/.test(String(input.playerCapacity))) throw operationalError(400, "playerCapacity must be a positive integer");
+            if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(publicId)) throw operationalError(400, "Invalid publicId");
+            if (input.displayOrder !== undefined && (!Number.isInteger(input.displayOrder) || input.displayOrder < -2147483648 || input.displayOrder > MAX_POSTGRES_INTEGER)) throw operationalError(400, "Invalid displayOrder");
+        }
+        const settlementSource = String(input.settlementSource || "Demo market reference").trim();
+        if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
+        const contest = validateContestInput({ ...input, publicId, lifecycleMode: input.lifecycleMode || existing.rows[0].lifecycle_mode, contestType: input.contestType || existing.rows[0].contest_type, liveAt: input.liveAt || existing.rows[0].live_at, prizeDistribution: input.prizeDistribution || existing.rows[0].prize_distribution }, { practice });
         const instrument = await client.query("SELECT id FROM market_instruments WHERE code = $1 AND is_active = TRUE", [contest.instrumentCode]);
         if (!instrument.rowCount) throw operationalError(400, "Active instrument was not found");
         await client.query(
-            `UPDATE demo_dashboard_contests SET instrument_id=$1,title=$2,question=$3,entry_credits=$4,
+            practice ? `UPDATE practice.contests SET instrument_id=$1,title=$2,question=$3,entry_atomic=$4,
+             prize_pool_atomic=$5,player_capacity=$6,opens_at=$7,live_at=$8,closes_at=$9,lifecycle_mode=$10,contest_type=$11,settlement_source=$12,
+             prize_distribution=$13,display_order=$14,updated_at=NOW() WHERE id=$15` : `UPDATE demo_dashboard_contests SET instrument_id=$1,title=$2,question=$3,entry_credits=$4,
              prize_pool_credits=$5,player_capacity=$6,opens_at=$7,live_at=$8,closes_at=$9,lifecycle_mode=$10,contest_type=$11,settlement_source=$12,
              prize_distribution=$13,display_order=$14,updated_at=NOW() WHERE id=$15`,
-            [instrument.rows[0].id, contest.title, contest.question, contest.entryCredits, contest.prizePoolCredits,
+            [instrument.rows[0].id, contest.title, contest.question, practice ? contest.entryAtomic : contest.entryCredits, practice ? contest.prizePoolAtomic : contest.prizePoolCredits,
                 contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType,
-                String(input.settlementSource || "Demo market reference").trim(), JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0,
+                settlementSource, JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0,
                 existing.rows[0].id]
         );
         await audit(client, adminUserId, "CONTEST_UPDATED", existing.rows[0].id, { publicId });
