@@ -14,6 +14,7 @@ const requireWebSession = require(
 
 const {
     requireFeature,
+    requireMode,
 } = require("../middleware/feature-guard.middleware");
 
 const {
@@ -23,6 +24,7 @@ const {
 const {
     status: participation,
     join,
+    mine,
 } = require("../controllers/practice-participation.controller");
 
 const router = express.Router();
@@ -41,9 +43,12 @@ router.use(requireFeature("webAuthentication"));
 router.use(requireBff);
 router.use(requireWebSession);
 
-router.get("/", listContests);
-router.get("/:publicId/participation", participation);
-router.post("/:publicId/join", joinLimiter, join);
-router.get("/:publicId", getContest);
+// The Website contest surface is Practice-only. Legacy Mobile discovery remains
+// available through its separate /api/dashboard contract.
+router.get("/", requireMode("practice"), requireFeature("practiceContests"), listContests);
+router.get("/mine", requireMode("practice"), requireFeature("practiceContests"), mine);
+router.get("/:publicId/participation", requireMode("practice"), requireFeature("practiceContests"), participation);
+router.post("/:publicId/join", requireMode("practice"), requireFeature("practiceContests"), joinLimiter, join);
+router.get("/:publicId", requireMode("practice"), requireFeature("practiceContests"), getContest);
 
 module.exports = router;

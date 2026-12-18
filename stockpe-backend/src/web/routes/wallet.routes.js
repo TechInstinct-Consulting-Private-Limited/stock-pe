@@ -2,11 +2,14 @@
 const express = require("express");
 const requireBff = require("../middleware/bff-auth.middleware");
 const requireWebSession = require("../middleware/session-auth.middleware");
-const { requireFeature } = require("../middleware/feature-guard.middleware");
-const { wallet } = require("../controllers/practice-participation.controller");
+const { requireFeature, requireMode } = require("../middleware/feature-guard.middleware");
+const { transactions, wallet } = require("../controllers/practice-participation.controller");
 const router = express.Router();
 router.use(requireFeature("webAuthentication"));
 router.use(requireBff);
 router.use(requireWebSession);
+router.use(requireMode("practice"));
+router.use(requireFeature("practiceContests"));
 router.get("/practice", wallet);
+router.get("/practice/transactions", transactions);
 module.exports = router;

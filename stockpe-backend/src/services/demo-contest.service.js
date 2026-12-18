@@ -195,8 +195,22 @@ async function getMyDemoContests({ userId, status = "ALL", practice = false }) {
             `SELECT entry.id, entry.status, entry.entry_atomic::text AS entry_credits,
                     entry.prediction_value, entry.reward_atomic::text AS reward_credits,
                     entry.settlement_rank, entry.joined_at, entry.settled_at,
-                    'DEMO_USDT' AS currency, contest.public_id, contest.title, contest.settlement_value
-             FROM practice.contest_entries entry JOIN practice.contests contest ON contest.id = entry.contest_id
+                    'DEMO_USDT' AS currency, contest.public_id, contest.title, contest.question,
+                    contest.status AS contest_status, contest.contest_type, contest.opens_at,
+                    contest.live_at, contest.closes_at, contest.settlement_value,
+                    contest.settlement_source, instrument.code AS instrument_code,
+                    instrument.display_name AS instrument_name,
+                    snapshot.value::text AS current_price, snapshot.observed_at AS price_observed_at
+             FROM practice.contest_entries entry
+             JOIN practice.contests contest ON contest.id = entry.contest_id
+             JOIN market_instruments instrument ON instrument.id = contest.instrument_id
+             LEFT JOIN LATERAL (
+                 SELECT value, observed_at
+                 FROM market_price_snapshots
+                 WHERE instrument_id = contest.instrument_id
+                 ORDER BY observed_at DESC
+                 LIMIT 1
+             ) snapshot ON TRUE
              WHERE entry.user_id = $1 ${clause} ORDER BY entry.joined_at DESC, entry.id DESC`, values);
         return { status: requested, entries: result.rows.map(row => ({ ...row,
             entry_credits: formatAtomicUsdt(row.entry_credits),

@@ -1,6 +1,9 @@
 "use strict";
 
 const WebError = require("../utils/web-error");
+const {
+    formatAtomicUsdt,
+} = require("../../services/practice/wallet.service");
 
 const SUPPORTED_STATUSES = new Set([
     "ALL",
@@ -112,8 +115,10 @@ function toNullableNumber(value) {
 
 function serializeContest(row) {
     const currency = "DEMO_USDT";
-    const entryFee = Number(row.entry_atomic) / 1_000_000;
-    const prizePool = Number(row.prize_pool_atomic) / 1_000_000;
+    // Monetary values remain fixed-decimal strings. Atomic BIGINT values must
+    // never cross a JavaScript Number boundary before being returned.
+    const entryFee = formatAtomicUsdt(row.entry_atomic);
+    const prizePool = formatAtomicUsdt(row.prize_pool_atomic);
     const capacity = Number(row.player_capacity);
     const players = Number(row.player_count);
 
@@ -147,6 +152,7 @@ function serializeContest(row) {
         participation: {
             players,
             capacity,
+            availableSlots: Math.max(capacity - players, 0),
             fillPercent: capacity > 0
                 ? Math.round((players / capacity) * 100)
                 : 0,
@@ -167,11 +173,6 @@ function serializeContest(row) {
 function buildListFilters({ status, search }) {
     const conditions = [
         "contest.status IN ('SOON', 'OPEN', 'LIVE')",
-        `EXISTS (
-            SELECT 1
-            FROM demo_usdt_contests AS demo_usdt
-            WHERE demo_usdt.contest_id = contest.id
-        )`,
     ];
     const values = [];
 
@@ -215,26 +216,23 @@ const CONTEST_SELECT = `
         instrument.exchange AS instrument_exchange,
         instrument.category AS instrument_category,
         COALESCE(entry_counts.player_count, 0) AS player_count,
-        demo_usdt_amounts.entry_atomic,
-        demo_usdt_amounts.prize_pool_atomic,
+        contest.entry_atomic,
+        contest.prize_pool_atomic,
         snapshot.value::TEXT AS current_price,
         snapshot.change_percent::TEXT AS change_percent,
         snapshot.provider_key AS price_provider,
         snapshot.observed_at AS price_observed_at
 
-    FROM demo_dashboard_contests AS contest
+    FROM practice.contests AS contest
 
     INNER JOIN market_instruments AS instrument
         ON instrument.id = contest.instrument_id
 
     LEFT JOIN LATERAL (
         SELECT COUNT(*)::INTEGER AS player_count
-        FROM demo_contest_entries AS entry
+        FROM practice.contest_entries AS entry
         WHERE entry.contest_id = contest.id
     ) AS entry_counts ON TRUE
-
-    INNER JOIN demo_usdt_contests AS demo_usdt_amounts
-        ON demo_usdt_amounts.contest_id = contest.id
 
     LEFT JOIN LATERAL (
         SELECT value, change_percent, provider_key, observed_at
@@ -251,7 +249,7 @@ async function listWebContests(query) {
 
     const countResult = await pool.query(
         `SELECT COUNT(*)::INTEGER AS total
-         FROM demo_dashboard_contests AS contest
+         FROM practice.contests AS contest
          INNER JOIN market_instruments AS instrument
             ON instrument.id = contest.instrument_id
          WHERE ${filters.where}`,
@@ -326,6 +324,7 @@ module.exports = {
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
     normalizeListQuery,
+    serializeContest,
     listWebContests,
     getWebContestByPublicId,
 };

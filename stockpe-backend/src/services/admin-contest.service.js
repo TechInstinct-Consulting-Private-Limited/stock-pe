@@ -418,7 +418,7 @@ async function settleLockedContest({ client, contest, publicId, finalValue, sett
 }
 
 // Caller owns the transaction and holds the contest row lock.
-async function settleLockedPracticeContest({ client, contest, publicId, finalValue, settlementNotes }) {
+async function settleLockedPracticeContest({ client, contest, publicId, finalValue, settlementNotes, settlementSource = null }) {
     const entries = await client.query(
         `SELECT id, user_id, status, prediction_value::text, joined_at
          FROM practice.contest_entries WHERE contest_id=$1
@@ -452,8 +452,9 @@ async function settleLockedPracticeContest({ client, contest, publicId, finalVal
     }
     const updated = await client.query(
         `UPDATE practice.contests SET status='SETTLED',settled_at=NOW(),settlement_value=$1,
-         settlement_notes=$2,updated_at=NOW() WHERE id=$3 AND status='CLOSED' RETURNING id`,
-        [finalValue, String(settlementNotes || '').trim() || null, contest.id]);
+         settlement_notes=$2,settlement_source=COALESCE($3,settlement_source),updated_at=NOW()
+         WHERE id=$4 AND status='CLOSED' RETURNING id`,
+        [finalValue, String(settlementNotes || '').trim() || null, settlementSource, contest.id]);
     if (updated.rowCount !== 1) throw operationalError(409, "Practice contest already finalized");
     return { winnerCount: rewards.filter(result => result.isWinner).length, totalRewardCredits: formatAtomicUsdt(total) };
 }
@@ -525,7 +526,8 @@ async function autoSettleScheduledContests({ practice = false } = {}) {
                  WHERE instrument_id=$1
                    AND observed_at >= $2::timestamptz - INTERVAL '10 minutes'
                    AND observed_at <= $2::timestamptz + INTERVAL '10 minutes'
-                 ORDER BY observed_at DESC
+                 ORDER BY ABS(EXTRACT(EPOCH FROM observed_at - $2::timestamptz)) ASC,
+                          observed_at DESC
                  LIMIT 1`,
                 [contest.instrument_id, contest.closes_at]
             );
@@ -546,6 +548,9 @@ async function autoSettleScheduledContests({ practice = false } = {}) {
                 contest,
                 publicId: contest.public_id,
                 finalValue: closingValue,
+                settlementSource: practice
+                    ? `Verified ${snapshot.provider_key} snapshot at ${snapshot.observed_at.toISOString()}`
+                    : null,
                 settlementNotes: `Automatic demo settlement using ${snapshot.provider_key} snapshot observed near the scheduled closing time at ${snapshot.observed_at.toISOString()}. Not an official market close.`,
                 notificationPrefix: "Automatic demo settlement: ",
             });

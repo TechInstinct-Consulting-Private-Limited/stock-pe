@@ -121,28 +121,13 @@ test("web contest discovery rejects a trusted BFF without a verified session", a
     assert.equal((await response.json()).error.code, "AUTH_REQUIRED");
 });
 
-test("web contest discovery accepts only a trusted BFF and active Web session", async () => {
+test("authenticated Website contest discovery remains blocked while Practice is disabled", async () => {
     const response = await fetch(`${baseUrl}/contests?pageSize=20`, {
         headers: trustedHeaders(),
     });
 
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), {
-        success: true,
-        data: {
-            contests: [],
-            pagination: {
-                page: 1,
-                pageSize: 20,
-                total: 0,
-                totalPages: 0,
-            },
-            filters: {
-                status: "ALL",
-                search: null,
-            },
-        },
-    });
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.code, "MODE_DISABLED");
 });
 
 test("practice wallet and participation endpoints require the trusted BFF and Web session", async () => {
@@ -157,12 +142,26 @@ test("practice wallet and participation endpoints require the trusted BFF and We
     assert.equal((await participation.json()).error.code, "AUTH_REQUIRED");
 });
 
-test("practice join rejects unexpected client-controlled fields before domain delegation", async () => {
+test("disabled Practice join is blocked before request validation or domain delegation", async () => {
     const response = await fetch(`${baseUrl}/contests/valid-contest/join`, {
         method: "POST",
         headers: { ...trustedHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ predictionValue: 100, currency: "DEMO_USDT" }),
+        body: JSON.stringify({ predictionValue: "100", currency: "DEMO_USDT" }),
     });
-    assert.equal(response.status, 400);
-    assert.equal((await response.json()).error.code, "VALIDATION_ERROR");
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.code, "MODE_DISABLED");
+});
+
+test("authenticated Practice wallet and participation requests remain blocked while Practice is disabled", async () => {
+    const wallet = await fetch(`${baseUrl}/wallet/practice`, {
+        headers: trustedHeaders(),
+    });
+    assert.equal(wallet.status, 503);
+    assert.equal((await wallet.json()).error.code, "MODE_DISABLED");
+
+    const participation = await fetch(`${baseUrl}/contests/valid-contest/participation`, {
+        headers: trustedHeaders(),
+    });
+    assert.equal(participation.status, 503);
+    assert.equal((await participation.json()).error.code, "MODE_DISABLED");
 });

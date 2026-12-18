@@ -18,6 +18,24 @@ const entries = respond(async (req) => ({ entries: await service.getContestEntri
 const create = respond(async (req) => ({ contest: await service.createContest({ adminUserId: req.admin.userId, input: req.body }) }));
 const createBulkSchedule = respond(async (req) => ({ schedule: await service.createBulkScheduledContests({ adminUserId: req.admin.userId, input: req.body || {} }) }));
 const update = respond(async (req) => ({ contest: await service.updateContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, input: req.body }) }));
+// Practice is selected exclusively by the Admin route. It is intentionally not
+// accepted from request data, so callers cannot redirect legacy operations into
+// the Practice domain or select Real mode.
+const listPractice = respond(async (req) => ({ contests: await service.listContests({ status: req.query.status, practice: true }) }));
+const detailsPractice = respond(async (req) => ({ ...(await service.getContestDetails(req.params.publicId, { practice: true })) }));
+const createPractice = respond(async (req) => ({ contest: await service.createContest({ adminUserId: req.admin.userId, input: req.body, practice: true }) }));
+const updatePractice = respond(async (req) => ({ contest: await service.updateContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, input: req.body, practice: true }) }));
+const changePracticeStatus = respond(async (req) => ({ contest: await service.changeContestStatus({ adminUserId: req.admin.userId, publicId: req.params.publicId, status: req.body?.status, reason: req.body?.reason, practice: true }) }));
+const settlePractice = respond(async (req) => {
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !["closingValue", "settlementNotes"].includes(key))) {
+        const error = new Error("Invalid Practice settlement request");
+        error.statusCode = 400;
+        error.isOperational = true;
+        throw error;
+    }
+    return { contest: await service.settleContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, closingValue: body.closingValue, settlementNotes: body.settlementNotes, practice: true }) };
+});
 const changeStatus = respond(async (req) => ({ contest: await service.changeContestStatus({ adminUserId: req.admin.userId, publicId: req.params.publicId, ...req.body }) }));
 const settle = respond(async (req) => ({ contest: await service.settleContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, ...req.body }) }));
 const listPayouts = respond(async (req) => ({ payouts: await payouts.listTestPayouts({ status: req.query.status }) }));
@@ -43,4 +61,4 @@ const updateTutorial = respond(async (req) => ({ tutorial: await tutorials.updat
 const requestTutorialVideoUpload = respond(async (req) => ({ upload: await tutorials.requestVideoUpload({ key: req.params.key, input: req.body || {} }) }));
 const completeTutorialVideoUpload = respond(async (req) => ({ tutorial: await tutorials.completeVideoUpload({ key: req.params.key, input: req.body || {} }) }));
 
-module.exports = { approvePayout, changeStatus, completePayout, completeTutorialVideoUpload, create, createBulkSchedule, createNotificationCampaign, createPayout, dashboardOverview, details, entries, list, listNotifications, listPayouts, listTutorials, listUsers, listWallets, notificationMetrics, notificationTemplates, rejectPayout, requestTutorialVideoUpload, settle, update, updateTutorial, userActivity, userContests, userKyc, userNotifications, userOverview, userWallet };
+module.exports = { approvePayout, changePracticeStatus, changeStatus, completePayout, completeTutorialVideoUpload, create, createBulkSchedule, createNotificationCampaign, createPayout, createPractice, dashboardOverview, details, detailsPractice, entries, list, listNotifications, listPayouts, listPractice, listTutorials, listUsers, listWallets, notificationMetrics, notificationTemplates, rejectPayout, requestTutorialVideoUpload, settle, settlePractice, update, updatePractice, updateTutorial, userActivity, userContests, userKyc, userNotifications, userOverview, userWallet };
