@@ -1,0 +1,49 @@
+"use strict";
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const poolPath = require.resolve('../src/config/database');
+const notificationPath = require.resolve('../src/services/profile-notification.service');
+const calls = [];
+let failure, inserts, missing;
+const client = {
+  async query(sql, params = []) {
+    calls.push({sql, params});
+    if (sql.includes('SELECT id, display_name FROM market_instruments')) return {rowCount: missing ? 0 : 1, rows: missing ? [] : [{id:'instrument-id',display_name:'NIFTY 50'}]};
+    if (/INSERT INTO (practice\.contests|demo_dashboard_contests)/.test(sql)) {
+      inserts++;
+      if (failure === 'duplicate' && inserts === 2) throw Object.assign(new Error('duplicate'), {code:'23505'});
+      return {rowCount:1,rows:[{id:`contest-${inserts}`,public_id:params[0]}]};
+    }
+    if (sql.includes('admin_audit_logs') && failure === 'audit' && inserts === 2) throw new Error('audit failed');
+    return {rowCount:1,rows:[]};
+  },
+  release(){calls.push({sql:'RELEASE'});}
+};
+require.cache[poolPath] = {id:poolPath,filename:poolPath,loaded:true,exports:{async connect(){calls.push({sql:'CONNECT'});return client;}}};
+require.cache[notificationPath] = {id:notificationPath,filename:notificationPath,loaded:true,exports:{async notifyContestCreated(c,contest){assert.equal(c,client);calls.push({sql:'NOTIFY',params:contest});if(failure==='notification' && inserts===2)throw new Error('notification failed');},async createNotification(){},async notifyContestLifecycle(){}}};
+const {createBulkScheduledContests} = require('../src/services/admin-contest.service');
+const select = s => calls.filter(c=>c.sql.includes(s));
+const input = overrides => ({instrumentCode:'NIFTY50',currency:'DEMO_USDT',entryCredits:'2.500001',prizePoolCredits:'100.750001',playerCapacity:100,startDate:'2099-01-02',tradingDays:3,excludedDates:['2099-01-05'],...overrides});
+const run = (overrides={},practice=true)=>createBulkScheduledContests({adminUserId:'admin-id',input:input(overrides),practice});
+test.beforeEach(()=>{calls.length=0;failure=null;inserts=0;missing=false;});
+test('Practice batch stores exact amounts and preserves schedule, audit and notifications',async()=>{
+ const result=await run(); const rows=select('INSERT INTO practice.contests');
+ assert.equal(rows.length,3); assert.equal(result.created.length,3);
+ for(const [i,row] of rows.entries()){
+  assert.equal(row.params[4],'2500001');assert.equal(row.params[5],'100750001');assert.equal(row.params[6],100);assert.equal(row.params[13],i);
+  assert.match(row.sql,/'SOON'/);assert.match(row.sql,/'SCHEDULED'/);
+  assert.equal(row.params[0],result.created[i].publicId);
+  assert.ok(row.params[7]<row.params[8] && row.params[8]<row.params[9]);
+ }
+ assert.equal(select('demo_dashboard_contests').length,0);assert.equal(select('demo_usdt_contests').length,0);assert.equal(select('demo_credit').length,0);
+ assert.equal(select('admin_audit_logs').length,3);assert.equal(select('NOTIFY').length,3);assert.equal(select('BEGIN').length,1);assert.equal(select('COMMIT').length,1);
+ assert.ok(result.skipped.some(x=>x.reason==='WEEKEND'));assert.ok(result.skipped.some(x=>x.reason==='EXCLUDED_DATE'));
+});
+test('Practice template preserves contest type',async()=>{await run({contestType:'CLOSING'});for(const row of select('INSERT INTO practice.contests'))assert.equal(row.params[10],'CLOSING');});
+test('invalid Practice input rejected before connecting',async()=>{
+ for(const overrides of [{currency:'REAL'},{entryCredits:0.1},{entryCredits:'0.0000001'},{prizePoolCredits:'9223372036854.775808'},{playerCapacity:true},{playerCapacity:2147483648},{excludedDates:'2099-01-05'},{tradingDays:32},{settlementSource:' '},{prizeDistribution:[]}])await assert.rejects(run(overrides),{statusCode:400});
+ assert.equal(calls.length,0);
+});
+test('missing instrument rolls back',async()=>{missing=true;await assert.rejects(run(),{statusCode:400});assert.equal(inserts,0);assert.deepEqual(calls.slice(-2).map(c=>c.sql),['ROLLBACK','RELEASE']);});
+for(const stage of ['duplicate','audit','notification'])test(`second contest ${stage} failure rolls back whole batch`,async()=>{failure=stage;await assert.rejects(run(),stage==='duplicate'?{statusCode:409}:new RegExp(`${stage} failed`));assert.equal(inserts,2);assert.equal(select('COMMIT').length,0);assert.deepEqual(calls.slice(-2).map(c=>c.sql),['ROLLBACK','RELEASE']);});
+test('existing caller retains legacy storage',async()=>{await createBulkScheduledContests({adminUserId:'admin-id',input:input({entryCredits:5,prizePoolCredits:100})});assert.equal(select('INSERT INTO demo_dashboard_contests').length,3);assert.equal(select('INSERT INTO demo_usdt_contests').length,3);assert.equal(select('INSERT INTO practice.contests').length,0);assert.equal(select('COMMIT').length,1);});

@@ -10,6 +10,12 @@ const { attachMarketLiveBroadcast } = require("./src/services/market-live-broadc
 
 const PORT = process.env.PORT || 5000;
 const lifecycleIntervalMs = Number(process.env.CONTEST_LIFECYCLE_INTERVAL_MS || 15_000);
+// The legacy scheduler remains unchanged. Practice requires its own explicit
+// operator acknowledgement in addition to both fail-closed Practice flags.
+const practiceLifecycleEnabled =
+    process.env.PRACTICE_MODE_ENABLED === "true" &&
+    process.env.PRACTICE_CONTESTS_ENABLED === "true" &&
+    process.env.PRACTICE_CONTEST_LIFECYCLE_ENABLED === "true";
 
 const server = http.createServer(app);
 const marketLiveBroadcast = attachMarketLiveBroadcast(server, {
@@ -179,6 +185,9 @@ server.listen(PORT, () => {
 });
 
 const stopContestLifecycleScheduler = startContestLifecycleScheduler({ intervalMs: lifecycleIntervalMs });
+const stopPracticeContestLifecycleScheduler = practiceLifecycleEnabled
+    ? startContestLifecycleScheduler({ intervalMs: lifecycleIntervalMs, practice: true })
+    : () => {};
 const stopEmbeddedNotificationWorker = process.env.NOTIFICATION_DELIVERY_MODE === "separate"
     ? () => {}
     : startNotificationDeliveryWorker({ intervalMs: Number(process.env.NOTIFICATION_DELIVERY_INTERVAL_MS || 15_000) });
@@ -188,6 +197,7 @@ function shutdown() {
     clearTimeout(yahooDisplayTimer);
 
     stopContestLifecycleScheduler();
+    stopPracticeContestLifecycleScheduler();
     stopEmbeddedNotificationWorker();
     dhanLiveFeed.stop();
     marketLiveBroadcast.close();

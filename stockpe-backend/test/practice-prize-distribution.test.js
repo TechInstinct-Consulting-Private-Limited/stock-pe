@@ -1,0 +1,18 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {calculatePracticeRankRewards:calc,calculateRankRewards:legacy}=require('../src/services/prize-distribution.service');
+const entries=values=>values.map((v,i)=>({id:String(i).padStart(4,'0'),prediction_value:String(v),joined_at:'2026-12-14T00:00:00Z'}));
+const sum=r=>r.reduce((s,x)=>s+x.reward,0n);
+test('single player gets full pool',()=>assert.equal(calc(entries([1]),'1',100n)[0].reward,100n));
+test('three players redistribute exactly',()=>assert.deepEqual(calc(entries([1,2,3]),'1',100000000n).map(x=>x.reward),[53333333n,26666667n,20000000n]));
+test('exact symmetric tie',()=>assert.deepEqual(calc(entries(['24999.9999','25000.0001','25000.0002']),'25000',100000000n).map(x=>[x.rank,x.reward]),[[1,40000000n],[1,40000000n],[3,20000000n]]));
+test('large exact prices',()=>assert.deepEqual(calc(entries(['9999999999999999.0002','9999999999999999.0001']),'9999999999999999.0000',100n).map(x=>x.rank),[2,1]));
+test('top 100 slots',()=>{const r=calc(entries(Array.from({length:150},(_,i)=>i+1)),'1',100000000n);assert.equal(sum(r),100000000n);assert.equal(r.filter(x=>x.isWinner).length,100);});
+test('cutoff tie shares two slots across three players',()=>{const r=calc(entries([...Array.from({length:98},(_,i)=>i+1),99,99,99,102]),'1',100000000n);assert.deepEqual(r.slice(98,101).map(x=>x.rank),[99,99,99]);assert.equal(sum(r.slice(98,101)),80000n);assert.equal(r[101].reward,0n);});
+test('empty contest',()=>assert.deepEqual(calc([],'1',100n),[]));
+test('tiny pool deterministic',()=>{const e=entries([1,1,1]);const r=calc(e,'1',1n);assert.deepEqual(r.map(x=>x.reward),[1n,0n,0n]);assert.deepEqual(calc([...e].reverse(),'1',1n).map(x=>x.reward),[0n,0n,1n]);});
+test('maximum bigint conserved',()=>assert.equal(sum(calc(entries([1,2,3]),'1','9223372036854775807')),9223372036854775807n));
+test('invalid prices and pool rejected',()=>{for(const v of ['0','1.00001','NaN','-1'])assert.throws(()=>calc(entries([v]),'1',1n));assert.throws(()=>calc(entries([1]),1.2,1n));assert.throws(()=>calc(entries([1]),'1',0n));});
+test('custom rules reject gaps and excess ranks',()=>{for(const t of [{startRank:2,endRank:3},{startRank:1,endRank:101}])assert.throws(()=>calc(entries([1]),'1',1n,[{...t,label:'x',percent:100}]));});
+test('custom exact percentages',()=>assert.equal(sum(calc(entries([1,2]),'1',100n,[{label:'a',startRank:1,endRank:1,percent:'33.33'},{label:'b',startRank:2,endRank:2,percent:'66.67'}])),100n));
+test('legacy retains unoccupied rewards',()=>assert.equal(legacy(entries([1]),1,100n)[0].reward,40n));

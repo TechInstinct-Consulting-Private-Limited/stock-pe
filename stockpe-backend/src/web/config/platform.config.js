@@ -12,6 +12,14 @@ const webAuthenticationEnabled =
         process.env.WEB_AUTH_PRODUCTION_ENABLED === "true"
     );
 
+// Practice is intentionally fail-closed. A runtime operator must opt in to
+// both the mode and the contest feature; enabling either one alone exposes no
+// contest or wallet endpoint.
+const practiceModeEnabled = process.env.PRACTICE_MODE_ENABLED === "true";
+const practiceContestsEnabled =
+    practiceModeEnabled &&
+    process.env.PRACTICE_CONTESTS_ENABLED === "true";
+
 const platformConfig = Object.freeze({
     name: "MarketPe",
 
@@ -21,7 +29,7 @@ const platformConfig = Object.freeze({
 
     modes: Object.freeze({
         practice: Object.freeze({
-            enabled: false,
+            enabled: practiceModeEnabled,
             currency: "DEMO_USDT",
             displayCurrency: "Demo USDT",
             virtual: true,
@@ -37,7 +45,7 @@ const platformConfig = Object.freeze({
 
     features: Object.freeze({
         webAuthentication: webAuthenticationEnabled,
-        practiceContests: false,
+        practiceContests: practiceContestsEnabled,
         realContests: false,
         deposits: false,
         withdrawals: false,

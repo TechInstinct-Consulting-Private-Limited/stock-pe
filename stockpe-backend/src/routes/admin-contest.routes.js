@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const { requireAdmin } = require("../middleware/adminAuth");
 const { requireAdminCookieAuth, requireAdminCsrf, requireAdminMutationOrigin } = require("../middleware/admin-browser-security");
+const { requireFeature, requireMode } = require("../web/middleware/feature-guard.middleware");
 const controller = require("../controllers/admin-contest.controller");
 const observability = require("../controllers/admin-observability.controller");
 const adminAccess = require("../controllers/admin-access.controller");
@@ -35,6 +36,14 @@ router.get("/tutorials", controller.listTutorials);
 router.put("/tutorials/:key", requireAdmin(["SUPER_ADMIN"]), controller.updateTutorial);
 router.post("/tutorials/:key/video-upload", requireAdmin(["SUPER_ADMIN"]), controller.requestTutorialVideoUpload);
 router.post("/tutorials/:key/video-upload/complete", requireAdmin(["SUPER_ADMIN"]), controller.completeTutorialVideoUpload);
+// Separate, server-selected Practice endpoints preserve all legacy Admin
+// contracts and cannot be redirected by a client-supplied currency or mode.
+router.get("/practice/contests", requireMode("practice"), requireFeature("practiceContests"), controller.listPractice);
+router.get("/practice/contests/:publicId/details", requireMode("practice"), requireFeature("practiceContests"), controller.detailsPractice);
+router.post("/practice/contests", requireMode("practice"), requireFeature("practiceContests"), controller.createPractice);
+router.put("/practice/contests/:publicId", requireMode("practice"), requireFeature("practiceContests"), controller.updatePractice);
+router.put("/practice/contests/:publicId/status", requireMode("practice"), requireFeature("practiceContests"), controller.changePracticeStatus);
+router.post("/practice/contests/:publicId/settle", requireMode("practice"), requireFeature("practiceContests"), controller.settlePractice);
 router.get("/contests", controller.list);
 router.get("/contests/:publicId/details", controller.details);
 router.post("/contests", controller.create);

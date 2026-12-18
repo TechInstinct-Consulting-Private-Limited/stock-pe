@@ -1,5 +1,5 @@
 const pool = require('../config/database');
-const { toAtomicUsdt } = require('./wallet-ledger.service');
+const { toAtomicUsdt } = require('../utils/usdt-amount');
 
 const MAX_BIGINT = 9223372036854775807n;
 

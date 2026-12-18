@@ -1,12 +1,15 @@
 const pool = require("../config/database");
 const { createNotification, notifyContestCreated, notifyContestLifecycle } = require("./profile-notification.service");
-const { toAtomicUsdt } = require('./wallet-ledger.service');
+const { formatAtomicUsdt, settlePracticeEntry, refundPracticeEntry } = require("./practice/wallet.service");
+const { toAtomicUsdt } = require("../utils/usdt-amount");
 const { settleDemoUsdtEntry, refundDemoUsdtEntry, atomicToDemoUsdt } = require('./demo-usdt.service');
 const { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES } = require('./contest-bulk-schedule.service');
-const { calculateRankRewards, normalizePrizeDistribution } = require('./prize-distribution.service');
+const { calculateRankRewards, normalizePrizeDistribution, calculatePracticeRankRewards, normalizePracticePrizeDistribution, normalizePracticeSettlementValue } = require('./prize-distribution.service');
 
 const CONTEST_STATUSES = new Set(["DRAFT", "SOON", "OPEN", "LIVE", "CLOSED", "SETTLED", "CANCELLED"]);
 const CONTEST_TYPES = new Set(["CUSTOM", "DAY_OPEN", "ONE_HOUR", "MIDDAY", "CLOSING", "NEXT_DAY_CLOSE"]);
+const MAX_POSTGRES_INTEGER = 2147483647;
+const MAX_POSTGRES_BIGINT = 9223372036854775807n;
 const TRANSITIONS = {
     DRAFT: new Set(["SOON", "CANCELLED"]),
     SOON: new Set(["OPEN", "CANCELLED"]),
@@ -30,33 +33,82 @@ function asDate(value, fieldName) {
     return date;
 }
 
-function validateContestInput(input) {
+function asPositiveLegacyInteger(value, fieldName) {
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_POSTGRES_INTEGER) {
+        throw operationalError(400, `${fieldName} must be a positive integer within PostgreSQL INTEGER limits`);
+    }
+    return parsed;
+}
+
+// This is intentionally not wired into the legacy contest persistence path:
+// demo_dashboard_contests still stores integer credit columns. Practice schema
+// integration can reuse this exact atomic validator without converting values.
+function validatePracticeUsdtContestAmounts({ entryAmount, prizePoolAmount }) {
+    function asAtomic(value, fieldName) {
+        let atomic;
+        try {
+            atomic = toAtomicUsdt(value);
+        } catch {
+            throw operationalError(400, `${fieldName} must be a positive USDT amount with up to 6 decimal places`);
+        }
+        if (atomic > MAX_POSTGRES_BIGINT) {
+            throw operationalError(400, `${fieldName} exceeds PostgreSQL BIGINT limits`);
+        }
+        return atomic.toString();
+    }
+
+    return {
+        entryAtomic: asAtomic(entryAmount, "entryAmount"),
+        prizePoolAtomic: asAtomic(prizePoolAmount, "prizePoolAmount"),
+    };
+}
+
+// Internal migration path only. Existing Admin requests keep their current contract.
+function validatePracticeCreationAmounts(input) {
+    if (input.currency !== "DEMO_USDT") {
+        throw operationalError(400, "Practice contests require DEMO_USDT");
+    }
+    function exactAmount(value, field) {
+        if (typeof value !== "string" && !Number.isSafeInteger(value)) {
+            throw operationalError(400, `${field} must be a decimal string or safe integer`);
+        }
+        return value;
+    }
+    return validatePracticeUsdtContestAmounts({
+        entryAmount: exactAmount(input.entryCredits, "entryCredits"),
+        prizePoolAmount: exactAmount(input.prizePoolCredits, "prizePoolCredits"),
+    });
+}
+
+function validateContestInput(input, { practice = false } = {}) {
     const title = String(input.title || "").trim();
     const question = String(input.question || "").trim();
     const publicId = String(input.publicId || "").trim().toLowerCase();
     const instrumentCode = String(input.instrumentCode || "").trim().toUpperCase();
-    const entryCredits = Number(input.entryCredits);
-    const prizePoolCredits = Number(input.prizePoolCredits);
-    const playerCapacity = Number(input.playerCapacity);
+    const amounts = practice
+        ? validatePracticeCreationAmounts(input)
+        : {
+            entryCredits: asPositiveLegacyInteger(input.entryCredits, "entryCredits"),
+            prizePoolCredits: asPositiveLegacyInteger(input.prizePoolCredits, "prizePoolCredits"),
+        };
+    const playerCapacity = asPositiveLegacyInteger(input.playerCapacity, "playerCapacity");
     const opensAt = asDate(input.opensAt, "opensAt");
     const closesAt = asDate(input.closesAt, "closesAt");
     const lifecycleMode = String(input.lifecycleMode || "MANUAL").trim().toUpperCase();
     const contestType = String(input.contestType || "CUSTOM").trim().toUpperCase();
     const liveAt = lifecycleMode === "SCHEDULED" ? asDate(input.liveAt, "liveAt") : null;
-    const prizeDistribution = normalizePrizeDistribution(input.prizeDistribution);
+    const prizeDistribution = (practice ? normalizePracticePrizeDistribution : normalizePrizeDistribution)(input.prizeDistribution);
 
     if (!title || !question || !instrumentCode || !/^[a-z0-9-]{3,80}$/.test(publicId)) {
         throw operationalError(400, "title, question, instrumentCode, and a valid publicId are required");
-    }
-    if (![entryCredits, prizePoolCredits, playerCapacity].every(Number.isInteger) || entryCredits <= 0 || prizePoolCredits <= 0 || playerCapacity <= 0) {
-        throw operationalError(400, "entryCredits, prizePoolCredits, and playerCapacity must be positive integers");
     }
     if (!["MANUAL", "SCHEDULED"].includes(lifecycleMode)) throw operationalError(400, "lifecycleMode must be MANUAL or SCHEDULED");
     if (!CONTEST_TYPES.has(contestType)) throw operationalError(400, "Invalid contestType");
     if (closesAt <= opensAt) throw operationalError(400, "closesAt must be after opensAt");
     if (lifecycleMode === "SCHEDULED" && (liveAt <= opensAt || liveAt >= closesAt)) throw operationalError(400, "liveAt must be after opensAt and before closesAt");
 
-    return { title, question, publicId, instrumentCode, entryCredits, prizePoolCredits, playerCapacity, opensAt, liveAt, closesAt, lifecycleMode, contestType, prizeDistribution };
+    return { title, question, publicId, instrumentCode, ...amounts, playerCapacity, opensAt, liveAt, closesAt, lifecycleMode, contestType, prizeDistribution };
 }
 
 async function audit(client, adminUserId, action, contestId, metadata = {}) {
@@ -67,13 +119,26 @@ async function audit(client, adminUserId, action, contestId, metadata = {}) {
     );
 }
 
-async function listContests({ status = "ALL" }) {
+function formatPracticeContestRow(row) {
+    return { ...row, entry_credits: formatAtomicUsdt(row.entry_credits), prize_pool_credits: formatAtomicUsdt(row.prize_pool_credits) };
+}
+
+async function listContests({ status = "ALL", practice = false }) {
     const requested = String(status).toUpperCase();
     if (requested !== "ALL" && !CONTEST_STATUSES.has(requested)) throw operationalError(400, "Invalid contest status");
     const values = requested === "ALL" ? [] : [requested];
     const where = requested === "ALL" ? "" : "WHERE contest.status = $1";
     const result = await pool.query(
-        `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.entry_credits,
+        practice ? `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.entry_atomic::text AS entry_credits,
+                TRUE AS is_demo_usdt,
+                contest.prize_pool_atomic::text AS prize_pool_credits, contest.prize_distribution, contest.player_capacity,
+                (SELECT COUNT(*)::INTEGER FROM practice.contest_entries entry WHERE entry.contest_id=contest.id) AS player_count, contest.opens_at,
+                contest.live_at, contest.closes_at, contest.lifecycle_mode, contest.contest_type, contest.settlement_source, contest.cancelled_at, contest.cancelled_reason,
+                contest.settled_at, contest.settlement_value, instrument.code AS instrument_code, instrument.display_name AS instrument_name
+         FROM practice.contests contest
+         JOIN market_instruments instrument ON instrument.id = contest.instrument_id
+         ${where}
+         ORDER BY contest.opens_at DESC` : `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.entry_credits,
                 EXISTS (SELECT 1 FROM demo_usdt_contests d WHERE d.contest_id=contest.id) AS is_demo_usdt,
                 contest.prize_pool_credits, contest.prize_distribution, contest.player_capacity,
                 (SELECT COUNT(*)::INTEGER FROM demo_contest_entries entry WHERE entry.contest_id=contest.id) AS player_count, contest.opens_at,
@@ -85,12 +150,22 @@ async function listContests({ status = "ALL" }) {
          ORDER BY contest.opens_at DESC`,
         values
     );
-    return result.rows;
+    return practice ? result.rows.map(formatPracticeContestRow) : result.rows;
 }
 
-async function createContest({ adminUserId, input }) {
-    const contest = validateContestInput(input);
+async function createContest({ adminUserId, input, practice = false }) {
+    const contest = validateContestInput(input, { practice });
+    if (practice && (typeof input.playerCapacity !== "number" && typeof input.playerCapacity !== "string" || !/^[1-9]\d*$/.test(String(input.playerCapacity)))) {
+        throw operationalError(400, "playerCapacity must be a positive integer");
+    }
+    if (practice && !/^[a-z0-9][a-z0-9-]{2,79}$/.test(contest.publicId)) {
+        throw operationalError(400, "Invalid publicId");
+    }
+    if (practice && input.displayOrder !== undefined && (!Number.isInteger(input.displayOrder) || input.displayOrder < -2147483648 || input.displayOrder > MAX_POSTGRES_INTEGER)) {
+        throw operationalError(400, "Invalid displayOrder");
+    }
     const settlementSource = String(input.settlementSource || "Demo market reference").trim();
+    if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
     const requestedStatus = String(input.status || "DRAFT").toUpperCase();
     if (!new Set(["DRAFT", "SOON"]).has(requestedStatus)) throw operationalError(400, "New contests must start as DRAFT or SOON");
     // Scheduled contests are published into SOON immediately. The scheduler alone
@@ -102,17 +177,24 @@ async function createContest({ adminUserId, input }) {
         await client.query("BEGIN");
         const instrument = await client.query("SELECT id FROM market_instruments WHERE code = $1 AND is_active = TRUE", [contest.instrumentCode]);
         if (!instrument.rowCount) throw operationalError(400, "Active instrument was not found");
+        // Both storage paths share validation, transaction, audit and notification logic.
+        // The Practice path is not selected by any existing HTTP controller.
         const result = await client.query(
-            `INSERT INTO demo_dashboard_contests (
+            practice ? `INSERT INTO practice.contests (
+                public_id, instrument_id, title, question, status, entry_atomic,
+                prize_pool_atomic, player_capacity, opens_at, live_at, closes_at,
+                lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+             RETURNING id, public_id, status` : `INSERT INTO demo_dashboard_contests (
                 public_id, instrument_id, title, question, status, entry_credits, prize_pool_credits,
                 player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
              RETURNING id, public_id, status`,
-            [contest.publicId, instrument.rows[0].id, contest.title, contest.question, status, contest.entryCredits,
-                contest.prizePoolCredits, contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType, settlementSource,
+            [contest.publicId, instrument.rows[0].id, contest.title, contest.question, status, practice ? contest.entryAtomic : contest.entryCredits,
+                practice ? contest.prizePoolAtomic : contest.prizePoolCredits, contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType, settlementSource,
                 JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0]
         );
-        if (input.currency === 'DEMO_USDT') {
+        if (!practice && input.currency === 'DEMO_USDT') {
             await client.query(
                 `INSERT INTO demo_usdt_contests (contest_id, entry_atomic, prize_pool_atomic) VALUES ($1,$2,$3)`,
                 [result.rows[0].id, toAtomicUsdt(input.entryCredits).toString(), toAtomicUsdt(input.prizePoolCredits).toString()]
@@ -120,7 +202,7 @@ async function createContest({ adminUserId, input }) {
         }
         await audit(client, adminUserId, "CONTEST_CREATED", result.rows[0].id, { publicId: contest.publicId, status });
         if (status === "SOON") {
-            await notifyContestCreated(client, { publicId: contest.publicId, title: contest.title, opensAt: contest.opensAt });
+            await notifyContestCreated(client, { publicId: contest.publicId, title: contest.title, opensAt: contest.opensAt, practice });
         }
         await client.query("COMMIT");
         return result.rows[0];
@@ -133,12 +215,19 @@ async function createContest({ adminUserId, input }) {
     }
 }
 
-async function createBulkScheduledContests({ adminUserId, input }) {
+async function createBulkScheduledContests({ adminUserId, input, practice = false }) {
     const instrumentCode = String(input.instrumentCode || "").trim().toUpperCase();
-    const entryCredits = Number(input.entryCredits);
-    const prizePoolCredits = Number(input.prizePoolCredits);
+    const practiceAmounts = practice ? validatePracticeCreationAmounts(input) : null;
+    const entryCredits = practice ? null : Number(input.entryCredits);
+    const prizePoolCredits = practice ? null : Number(input.prizePoolCredits);
     const playerCapacity = Number(input.playerCapacity);
-    if (!instrumentCode || ![entryCredits, prizePoolCredits, playerCapacity].every(Number.isInteger)
+    if (practice) {
+        if (!instrumentCode || !["number", "string"].includes(typeof input.playerCapacity) || !/^[1-9]\d*$/.test(String(input.playerCapacity))) {
+            throw operationalError(400, "instrumentCode and positive integer playerCapacity are required");
+        }
+        asPositiveLegacyInteger(input.playerCapacity, "playerCapacity");
+        if (input.excludedDates !== undefined && !Array.isArray(input.excludedDates)) throw operationalError(400, "excludedDates must be an array");
+    } else if (!instrumentCode || ![entryCredits, prizePoolCredits, playerCapacity].every(Number.isInteger)
         || entryCredits <= 0 || prizePoolCredits <= 0 || playerCapacity <= 0) {
         throw operationalError(400, "instrumentCode, entryCredits, prizePoolCredits, and playerCapacity are required");
     }
@@ -159,6 +248,9 @@ async function createBulkScheduledContests({ adminUserId, input }) {
         throw operationalError(error.statusCode || 400, error.message);
     }
 
+    const settlementSource = String(input.settlementSource || "Automatic market snapshot near scheduled close").trim();
+    if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
+    const prizeDistribution = practice ? JSON.stringify(normalizePracticePrizeDistribution(input.prizeDistribution)) : null;
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
@@ -178,25 +270,30 @@ async function createBulkScheduledContests({ adminUserId, input }) {
             const title = `${instrument.rows[0].display_name} ${rule?.label || "Daily Prediction"}`;
             const targetLabel = rule?.targetTime ? `${rule.targetTime} IST` : "scheduled close";
             const question = `Predict the ${instrument.rows[0].display_name} value at ${targetLabel} for ${slot.date}.`;
+            if (practice && !/^[a-z0-9][a-z0-9-]{2,79}$/.test(publicId)) throw operationalError(400, "Invalid publicId");
             const result = await client.query(
-                `INSERT INTO demo_dashboard_contests (
+                practice ? `INSERT INTO practice.contests (
+                    public_id, instrument_id, title, question, status, entry_atomic, prize_pool_atomic,
+                    player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
+                 ) VALUES ($1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,'SCHEDULED',$11,$12,$13,$14)
+                 RETURNING id, public_id, opens_at, live_at, closes_at` : `INSERT INTO demo_dashboard_contests (
                     public_id, instrument_id, title, question, status, entry_credits, prize_pool_credits,
                     player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
                  ) VALUES ($1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,'SCHEDULED',$11,$12,$13,$14)
                  RETURNING id, public_id, opens_at, live_at, closes_at`,
-                [publicId, instrument.rows[0].id, title, question, entryCredits, prizePoolCredits, playerCapacity,
+                [publicId, instrument.rows[0].id, title, question, practice ? practiceAmounts.entryAtomic : entryCredits, practice ? practiceAmounts.prizePoolAtomic : prizePoolCredits, playerCapacity,
                     slot.opensAt, slot.liveAt, slot.closesAt, slot.contestType || "CUSTOM",
-                    String(input.settlementSource || "Automatic market snapshot near scheduled close").trim(),
-                    JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)), index]
+                    settlementSource,
+                    practice ? prizeDistribution : JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)), index]
             );
-            if (input.currency === "DEMO_USDT") {
+            if (!practice && input.currency === "DEMO_USDT") {
                 await client.query(
                     "INSERT INTO demo_usdt_contests (contest_id, entry_atomic, prize_pool_atomic) VALUES ($1,$2,$3)",
                     [result.rows[0].id, toAtomicUsdt(entryCredits).toString(), toAtomicUsdt(prizePoolCredits).toString()]
                 );
             }
             await audit(client, adminUserId, "BULK_CONTEST_SCHEDULED", result.rows[0].id, { publicId, date: slot.date, contestType: slot.contestType || "CUSTOM" });
-            await notifyContestCreated(client, { publicId, title, opensAt: slot.opensAt });
+            await notifyContestCreated(client, { publicId, title, opensAt: slot.opensAt, practice });
             created.push({ publicId, date: slot.date, opensAt: slot.opensAt, liveAt: slot.liveAt, closesAt: slot.closesAt });
         }
         await client.query("COMMIT");
@@ -210,23 +307,36 @@ async function createBulkScheduledContests({ adminUserId, input }) {
     }
 }
 
-async function updateContest({ adminUserId, publicId, input }) {
+async function updateContest({ adminUserId, publicId, input, practice = false }) {
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const existing = await client.query("SELECT id, status, lifecycle_mode, live_at, contest_type, prize_distribution FROM demo_dashboard_contests WHERE public_id = $1 FOR UPDATE", [publicId]);
+        const existing = await client.query(practice
+            ? "SELECT id, status, lifecycle_mode, live_at, contest_type, prize_distribution, player_count FROM practice.contests WHERE public_id = $1 FOR UPDATE"
+            : "SELECT id, status, lifecycle_mode, live_at, contest_type, prize_distribution FROM demo_dashboard_contests WHERE public_id = $1 FOR UPDATE", [publicId]);
         if (!existing.rowCount) throw operationalError(404, "Demo contest was not found");
         if (!["DRAFT", "SOON"].includes(existing.rows[0].status)) throw operationalError(409, "Only DRAFT or SOON contests can be edited");
-        const contest = validateContestInput({ ...input, publicId, lifecycleMode: input.lifecycleMode || existing.rows[0].lifecycle_mode, contestType: input.contestType || existing.rows[0].contest_type, liveAt: input.liveAt || existing.rows[0].live_at, prizeDistribution: input.prizeDistribution || existing.rows[0].prize_distribution });
+        if (practice) {
+            const entries = await client.query("SELECT 1 FROM practice.contest_entries WHERE contest_id=$1 LIMIT 1", [existing.rows[0].id]);
+            if (entries.rowCount || Number(existing.rows[0].player_count) !== 0) throw operationalError(409, "Contests with participants cannot be edited");
+            if (!["number", "string"].includes(typeof input.playerCapacity) || !/^[1-9]\d*$/.test(String(input.playerCapacity))) throw operationalError(400, "playerCapacity must be a positive integer");
+            if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(publicId)) throw operationalError(400, "Invalid publicId");
+            if (input.displayOrder !== undefined && (!Number.isInteger(input.displayOrder) || input.displayOrder < -2147483648 || input.displayOrder > MAX_POSTGRES_INTEGER)) throw operationalError(400, "Invalid displayOrder");
+        }
+        const settlementSource = String(input.settlementSource || "Demo market reference").trim();
+        if (practice && !settlementSource) throw operationalError(400, "settlementSource is required");
+        const contest = validateContestInput({ ...input, publicId, lifecycleMode: input.lifecycleMode || existing.rows[0].lifecycle_mode, contestType: input.contestType || existing.rows[0].contest_type, liveAt: input.liveAt || existing.rows[0].live_at, prizeDistribution: input.prizeDistribution || existing.rows[0].prize_distribution }, { practice });
         const instrument = await client.query("SELECT id FROM market_instruments WHERE code = $1 AND is_active = TRUE", [contest.instrumentCode]);
         if (!instrument.rowCount) throw operationalError(400, "Active instrument was not found");
         await client.query(
-            `UPDATE demo_dashboard_contests SET instrument_id=$1,title=$2,question=$3,entry_credits=$4,
+            practice ? `UPDATE practice.contests SET instrument_id=$1,title=$2,question=$3,entry_atomic=$4,
+             prize_pool_atomic=$5,player_capacity=$6,opens_at=$7,live_at=$8,closes_at=$9,lifecycle_mode=$10,contest_type=$11,settlement_source=$12,
+             prize_distribution=$13,display_order=$14,updated_at=NOW() WHERE id=$15` : `UPDATE demo_dashboard_contests SET instrument_id=$1,title=$2,question=$3,entry_credits=$4,
              prize_pool_credits=$5,player_capacity=$6,opens_at=$7,live_at=$8,closes_at=$9,lifecycle_mode=$10,contest_type=$11,settlement_source=$12,
              prize_distribution=$13,display_order=$14,updated_at=NOW() WHERE id=$15`,
-            [instrument.rows[0].id, contest.title, contest.question, contest.entryCredits, contest.prizePoolCredits,
+            [instrument.rows[0].id, contest.title, contest.question, practice ? contest.entryAtomic : contest.entryCredits, practice ? contest.prizePoolAtomic : contest.prizePoolCredits,
                 contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType,
-                String(input.settlementSource || "Demo market reference").trim(), JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0,
+                settlementSource, JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0,
                 existing.rows[0].id]
         );
         await audit(client, adminUserId, "CONTEST_UPDATED", existing.rows[0].id, { publicId });
@@ -307,26 +417,72 @@ async function settleLockedContest({ client, contest, publicId, finalValue, sett
     return { winnerCount, totalRewardCredits };
 }
 
-async function settleContest({ adminUserId, publicId, closingValue, settlementNotes }) {
-    const finalValue = Number(closingValue);
-    if (!Number.isFinite(finalValue) || finalValue <= 0) throw operationalError(400, "closingValue must be a positive number");
+// Caller owns the transaction and holds the contest row lock.
+async function settleLockedPracticeContest({ client, contest, publicId, finalValue, settlementNotes, settlementSource = null }) {
+    const entries = await client.query(
+        `SELECT id, user_id, status, prediction_value::text, joined_at
+         FROM practice.contest_entries WHERE contest_id=$1
+         ORDER BY user_id, id FOR UPDATE`, [contest.id]);
+    if (entries.rows.length !== Number(contest.player_count) || entries.rows.some(entry => entry.status !== 'ACTIVE')) {
+        throw operationalError(409, "Practice contest participant state is inconsistent");
+    }
+    const rewards = calculatePracticeRankRewards(entries.rows, finalValue, contest.prize_pool_atomic, contest.prize_distribution);
+    const total = rewards.reduce((sum, result) => sum + result.reward, 0n);
+    if (total !== (entries.rows.length ? BigInt(contest.prize_pool_atomic) : 0n)) {
+        throw operationalError(409, "Practice prize allocation is inconsistent");
+    }
+    // Ranking returns the original user-ID order, keeping wallet locks consistent.
+    for (const { entry, rank, reward, isWinner } of rewards) {
+        const updated = await client.query(
+            `UPDATE practice.contest_entries SET status=$1,reward_atomic=$2,settlement_rank=$3,settled_at=NOW()
+             WHERE id=$4 AND contest_id=$5 AND status='ACTIVE' RETURNING id`,
+            [isWinner ? 'WON' : 'LOST', reward.toString(), rank, entry.id, contest.id]);
+        if (updated.rowCount !== 1) throw operationalError(409, "Practice entry already finalized");
+        const result = await settlePracticeEntry(client, { userId: entry.user_id, contestId: contest.id, entryId: entry.id });
+        if (!result.settlementPerformed) throw operationalError(409, "Practice entry already settled");
+        const exactReward = formatAtomicUsdt(reward);
+        // Remove unnecessary trailing zeros without rounding the actual reward.
+        const displayReward = exactReward.replace(/0+$/, '').replace(/\.$/, '');
+        await createNotification(client, {
+            userId: entry.user_id, type: isWinner ? 'CONTEST_WON' : 'CONTEST_LOST',
+            title: isWinner ? 'Contest result: You won' : 'Contest result: Not this time',
+            message: isWinner ? `Your reward is ${displayReward} Demo USDT.` : 'Your contest prediction has been settled.',
+            metadata: { publicId, rank, rewardCredits: exactReward, closingValue: finalValue, environment: 'DEMO_ONLY' },
+        });
+    }
+    const updated = await client.query(
+        `UPDATE practice.contests SET status='SETTLED',settled_at=NOW(),settlement_value=$1,
+         settlement_notes=$2,settlement_source=COALESCE($3,settlement_source),updated_at=NOW()
+         WHERE id=$4 AND status='CLOSED' RETURNING id`,
+        [finalValue, String(settlementNotes || '').trim() || null, settlementSource, contest.id]);
+    if (updated.rowCount !== 1) throw operationalError(409, "Practice contest already finalized");
+    return { winnerCount: rewards.filter(result => result.isWinner).length, totalRewardCredits: formatAtomicUsdt(total) };
+}
+
+async function settleContest({ adminUserId, publicId, closingValue, settlementNotes, practice = false }) {
+    const finalValue = practice ? normalizePracticeSettlementValue(closingValue) : Number(closingValue);
+    if (!practice && (!Number.isFinite(finalValue) || finalValue <= 0)) throw operationalError(400, "closingValue must be a positive number");
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const contestResult = await client.query(
-            `SELECT id, status, prize_pool_credits, prize_distribution FROM demo_dashboard_contests
+            practice ? `SELECT id, status, prize_pool_atomic::text, prize_distribution, player_count FROM practice.contests
+             WHERE public_id=$1 FOR UPDATE` : `SELECT id, status, prize_pool_credits, prize_distribution FROM demo_dashboard_contests
              WHERE public_id=$1 FOR UPDATE`, [publicId]
         );
         if (!contestResult.rowCount) throw operationalError(404, "Demo contest was not found");
         const contest = contestResult.rows[0];
         if (contest.status !== "CLOSED") throw operationalError(409, "Only CLOSED contests can be settled");
 
-        const settlement = await settleLockedContest({ client, contest, publicId, finalValue, settlementNotes });
+        const settlement = await (practice ? settleLockedPracticeContest : settleLockedContest)({ client, contest, publicId, finalValue, settlementNotes });
         await audit(client, adminUserId, "CONTEST_SETTLED", contest.id, {
             publicId, closingValue: finalValue, winnerCount: settlement.winnerCount,
         });
+        if (practice) await client.query(
+            `INSERT INTO practice.contest_lifecycle_events (contest_id,previous_status,next_status,trigger_source,actor_user_id)
+             VALUES ($1,'CLOSED','SETTLED','ADMIN',$2)`, [contest.id, adminUserId]);
         await client.query("COMMIT");
-        try { await notifyContestLifecycle(publicId, "SETTLED"); }
+        try { await notifyContestLifecycle(publicId, "SETTLED", { practice }); }
         catch (notificationError) { console.error(`[Notifications] Settlement notification skipped for ${publicId}:`, notificationError.message); }
         return { publicId, closingValue: finalValue, winnerCount: settlement.winnerCount, status: "SETTLED" };
     } catch (error) {
@@ -337,9 +493,10 @@ async function settleContest({ adminUserId, publicId, closingValue, settlementNo
     }
 }
 
-async function autoSettleScheduledContests() {
+async function autoSettleScheduledContests({ practice = false } = {}) {
+    const table = practice ? "practice.contests" : "demo_dashboard_contests";
     const candidates = await pool.query(
-        `SELECT public_id FROM demo_dashboard_contests
+        `SELECT public_id FROM ${table}
          WHERE lifecycle_mode='SCHEDULED' AND status='CLOSED'
          ORDER BY closes_at ASC
          LIMIT 50`
@@ -351,8 +508,8 @@ async function autoSettleScheduledContests() {
         try {
             await client.query("BEGIN");
             const contestResult = await client.query(
-            `SELECT id, public_id, status, prize_pool_credits, prize_distribution, instrument_id, closes_at
-                 FROM demo_dashboard_contests
+            `SELECT id, public_id, status, ${practice ? "prize_pool_atomic::text, player_count" : "prize_pool_credits"}, prize_distribution, instrument_id, closes_at
+                 FROM ${table}
                  WHERE public_id=$1 AND lifecycle_mode='SCHEDULED'
                  FOR UPDATE`,
                 [candidate.public_id]
@@ -369,7 +526,8 @@ async function autoSettleScheduledContests() {
                  WHERE instrument_id=$1
                    AND observed_at >= $2::timestamptz - INTERVAL '10 minutes'
                    AND observed_at <= $2::timestamptz + INTERVAL '10 minutes'
-                 ORDER BY observed_at DESC
+                 ORDER BY ABS(EXTRACT(EPOCH FROM observed_at - $2::timestamptz)) ASC,
+                          observed_at DESC
                  LIMIT 1`,
                 [contest.instrument_id, contest.closes_at]
             );
@@ -379,22 +537,25 @@ async function autoSettleScheduledContests() {
             }
 
             const snapshot = snapshotResult.rows[0];
-            const closingValue = Number(snapshot.value);
-            if (!Number.isFinite(closingValue) || closingValue <= 0) {
+            const closingValue = practice ? normalizePracticeSettlementValue(snapshot.value) : Number(snapshot.value);
+            if (!practice && (!Number.isFinite(closingValue) || closingValue <= 0)) {
                 await client.query("COMMIT");
                 continue;
             }
 
-            const settlement = await settleLockedContest({
+            const settlement = await (practice ? settleLockedPracticeContest : settleLockedContest)({
                 client,
                 contest,
                 publicId: contest.public_id,
                 finalValue: closingValue,
+                settlementSource: practice
+                    ? `Verified ${snapshot.provider_key} snapshot at ${snapshot.observed_at.toISOString()}`
+                    : null,
                 settlementNotes: `Automatic demo settlement using ${snapshot.provider_key} snapshot observed near the scheduled closing time at ${snapshot.observed_at.toISOString()}. Not an official market close.`,
                 notificationPrefix: "Automatic demo settlement: ",
             });
             await client.query(
-                `INSERT INTO demo_contest_lifecycle_events
+                `INSERT INTO ${practice ? "practice.contest_lifecycle_events" : "demo_contest_lifecycle_events"}
                  (contest_id, previous_status, next_status, trigger_source)
                  VALUES ($1,'CLOSED','SETTLED','SCHEDULER')`,
                 [contest.id]
@@ -417,7 +578,44 @@ async function autoSettleScheduledContests() {
     return { settlements };
 }
 
-async function changeContestStatus({ adminUserId, publicId, status, reason, settlementNotes, outcomes }) {
+async function changePracticeStatus({ adminUserId, publicId, status, reason }) {
+    const next = String(status || '').toUpperCase();
+    const cancellationReason = typeof reason === 'string' ? reason.trim() : '';
+    if (!CONTEST_STATUSES.has(next) || next === 'SETTLED') throw operationalError(400, 'Invalid status; use settlement endpoint for SETTLED');
+    if (next === 'CANCELLED' && !cancellationReason) throw operationalError(400, 'Cancellation reason required');
+    const client = await pool.connect();
+    let contest;
+    try {
+        await client.query('BEGIN');
+        const result = await client.query('SELECT id,status,lifecycle_mode,title,opens_at,player_count FROM practice.contests WHERE public_id=$1 FOR UPDATE', [publicId]);
+        if (!result.rowCount) throw operationalError(404, 'Practice contest not found');
+        contest = result.rows[0];
+        if (!TRANSITIONS[contest.status]?.has(next) || (contest.lifecycle_mode === 'SCHEDULED' && next !== 'CANCELLED')) throw operationalError(409, 'Invalid contest transition');
+        if (next === 'CANCELLED') {
+            const entries = await client.query('SELECT id,user_id,status,entry_atomic::text FROM practice.contest_entries WHERE contest_id=$1 ORDER BY user_id,id FOR UPDATE', [contest.id]);
+            if (entries.rows.length !== Number(contest.player_count) || entries.rows.some(e => e.status !== 'ACTIVE')) throw operationalError(409, 'Inconsistent participant state');
+            for (const entry of entries.rows) {
+                const updated = await client.query("UPDATE practice.contest_entries SET status='CANCELLED',settled_at=NOW() WHERE id=$1 AND status='ACTIVE' RETURNING id", [entry.id]);
+                if (updated.rowCount !== 1) throw operationalError(409, 'Entry already finalized');
+                const refund = await refundPracticeEntry(client, { userId: entry.user_id, contestId: contest.id, entryId: entry.id });
+                if (!refund.refundPerformed) throw operationalError(409, 'Entry already refunded');
+                await createNotification(client, { userId: entry.user_id, type:'CONTEST_CANCELLED', title:'Contest cancelled', message:'Your Demo USDT entry was fully refunded.', metadata:{publicId,entryId:entry.id,refundAmount:formatAtomicUsdt(entry.entry_atomic)}, idempotencyKey:`practice:refund:${entry.id}` });
+            }
+        }
+        const updated = await client.query("UPDATE practice.contests SET status=$1,cancelled_at=CASE WHEN $1='CANCELLED' THEN NOW() ELSE cancelled_at END,cancelled_reason=CASE WHEN $1='CANCELLED' THEN $2 ELSE cancelled_reason END,updated_at=NOW() WHERE id=$3 AND status=$4 RETURNING id", [next,cancellationReason || null,contest.id,contest.status]);
+        if (updated.rowCount !== 1) throw operationalError(409, 'Contest already changed');
+        await client.query("INSERT INTO practice.contest_lifecycle_events (contest_id,previous_status,next_status,trigger_source,actor_user_id,reason) VALUES ($1,$2,$3,'ADMIN',$4,$5)", [contest.id,contest.status,next,adminUserId,cancellationReason || null]);
+        await audit(client,adminUserId,`CONTEST_${next}`,contest.id,{publicId,previousStatus:contest.status,reason:cancellationReason || null});
+        if (next === 'SOON') await notifyContestCreated(client,{publicId,title:contest.title,opensAt:contest.opens_at,practice:true});
+        await client.query('COMMIT');
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+    try { await notifyContestLifecycle(publicId,next,{practice:true}); } catch (error) { console.error('[Notifications] Practice transition notification skipped:',error.message); }
+    return {publicId,previousStatus:contest.status,status:next};
+}
+
+async function changeContestStatus({ adminUserId, publicId, status, reason, settlementNotes, outcomes, practice = false }) {
+    if (practice) return changePracticeStatus({ adminUserId, publicId, status, reason });
     const nextStatus = String(status || "").toUpperCase();
     if (!CONTEST_STATUSES.has(nextStatus)) throw operationalError(400, "Invalid contest status");
     const client = await pool.connect();
@@ -502,9 +700,15 @@ async function changeContestStatus({ adminUserId, publicId, status, reason, sett
     }
 }
 
-async function getContestEntries(publicId) {
+async function getContestEntries(publicId, { practice = false } = {}) {
     const result = await pool.query(
-        `SELECT entry.id, entry.status, entry.entry_credits, entry.prediction_value, entry.reward_credits, entry.settlement_rank, entry.joined_at, users.mobile,
+        practice ? `SELECT entry.id, entry.status, entry.entry_atomic::text AS entry_credits, entry.prediction_value, entry.reward_atomic::text AS reward_credits, entry.settlement_rank, entry.joined_at, users.mobile,
+                TRUE AS is_demo_usdt,
+                entry.reward_atomic::text AS demo_usdt_reward
+         FROM practice.contest_entries entry
+         JOIN practice.contests contest ON contest.id=entry.contest_id
+         JOIN users ON users.id=entry.user_id
+         WHERE contest.public_id=$1 ORDER BY entry.joined_at DESC` : `SELECT entry.id, entry.status, entry.entry_credits, entry.prediction_value, entry.reward_credits, entry.settlement_rank, entry.joined_at, users.mobile,
                 EXISTS (SELECT 1 FROM demo_usdt_contests d WHERE d.contest_id=contest.id) AS is_demo_usdt,
                 (SELECT (a.amount_atomic::numeric / 1000000)::text FROM demo_usdt_activity a WHERE a.entry_id=entry.id AND a.activity_type='REWARD') AS demo_usdt_reward
          FROM demo_contest_entries entry
@@ -512,12 +716,29 @@ async function getContestEntries(publicId) {
          JOIN users ON users.id=entry.user_id
          WHERE contest.public_id=$1 ORDER BY entry.joined_at DESC`, [publicId]
     );
-    return result.rows.map((row) => ({ ...row, mobile: `${row.mobile.slice(0, 2)}******${row.mobile.slice(-2)}` }));
+    return result.rows.map((row) => ({ ...row, ...(practice ? { entry_credits: formatAtomicUsdt(row.entry_credits), reward_credits: formatAtomicUsdt(row.reward_credits), demo_usdt_reward: formatAtomicUsdt(row.demo_usdt_reward) } : {}), mobile: `${row.mobile.slice(0, 2)}******${row.mobile.slice(-2)}` }));
 }
 
-async function getContestDetails(publicId) {
+async function getContestDetails(publicId, { practice = false } = {}) {
     const contestResult = await pool.query(
-        `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.lifecycle_mode, contest.contest_type,
+        practice ? `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.lifecycle_mode, contest.contest_type,
+                TRUE AS is_demo_usdt,
+                contest.entry_atomic::text AS entry_credits, contest.prize_pool_atomic::text AS prize_pool_credits, contest.prize_distribution, contest.player_capacity,
+                (SELECT COUNT(*)::INTEGER FROM practice.contest_entries entry WHERE entry.contest_id=contest.id) AS player_count,
+                contest.created_at, contest.opens_at, contest.live_at, contest.closes_at, contest.settled_at,
+                contest.settlement_value::TEXT AS settlement_value, contest.settlement_source, contest.settlement_notes,
+                instrument.code AS instrument_code, instrument.display_name AS instrument_name,
+                snapshot.value::TEXT AS market_value, snapshot.change_percent::TEXT AS market_change_percent,
+                snapshot.observed_at AS market_observed_at, snapshot.provider_key AS market_provider
+         FROM practice.contests contest
+         JOIN market_instruments instrument ON instrument.id=contest.instrument_id
+         LEFT JOIN LATERAL (
+            SELECT value, change_percent, observed_at, provider_key
+            FROM market_price_snapshots
+            WHERE instrument_id=contest.instrument_id
+            ORDER BY observed_at DESC LIMIT 1
+         ) snapshot ON TRUE
+         WHERE contest.public_id=$1` : `SELECT contest.public_id, contest.title, contest.question, contest.status, contest.lifecycle_mode, contest.contest_type,
                 EXISTS (SELECT 1 FROM demo_usdt_contests d WHERE d.contest_id=contest.id) AS is_demo_usdt,
                 contest.entry_credits, contest.prize_pool_credits, contest.prize_distribution, contest.player_capacity,
                 (SELECT COUNT(*)::INTEGER FROM demo_contest_entries entry WHERE entry.contest_id=contest.id) AS player_count,
@@ -539,13 +760,16 @@ async function getContestDetails(publicId) {
     );
     if (!contestResult.rowCount) throw operationalError(404, "Demo contest was not found");
     const timelineResult = await pool.query(
-        `SELECT previous_status, next_status, trigger_source, occurred_at
+        practice ? `SELECT previous_status, next_status, trigger_source, occurred_at
+         FROM practice.contest_lifecycle_events event
+         JOIN practice.contests contest ON contest.id=event.contest_id
+         WHERE contest.public_id=$1 ORDER BY occurred_at ASC` : `SELECT previous_status, next_status, trigger_source, occurred_at
          FROM demo_contest_lifecycle_events event
          JOIN demo_dashboard_contests contest ON contest.id=event.contest_id
          WHERE contest.public_id=$1 ORDER BY occurred_at ASC`,
         [publicId]
     );
-    return { contest: contestResult.rows[0], timeline: timelineResult.rows, entries: await getContestEntries(publicId) };
+    return { contest: practice ? formatPracticeContestRow(contestResult.rows[0]) : contestResult.rows[0], timeline: timelineResult.rows, entries: await getContestEntries(publicId, { practice }) };
 }
 
-module.exports = { autoSettleScheduledContests, calculateWinnerRewards, changeContestStatus, createBulkScheduledContests, createContest, getContestDetails, getContestEntries, listContests, settleContest, updateContest };
+module.exports = { autoSettleScheduledContests, calculateWinnerRewards, changeContestStatus, createBulkScheduledContests, createContest, getContestDetails, getContestEntries, listContests, settleContest, updateContest, validateContestInput, validatePracticeUsdtContestAmounts };

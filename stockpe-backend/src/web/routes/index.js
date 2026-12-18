@@ -15,6 +15,9 @@ const authRoutes = require("./auth.routes");
 const onboardingRoutes = require("./onboarding.routes");
 const kycRoutes = require("./kyc.routes");
 const profileRoutes = require("./profile.routes");
+const contestsRoutes = require("./contests.routes");
+const walletRoutes = require("./wallet.routes");
+const publicContestRoutes = require("./public-contests.routes");
 
 const router = express.Router();
 
@@ -35,6 +38,7 @@ router.use(
 // Public Web API endpoints
 router.use("/health", healthRoutes);
 router.use("/platform", platformRoutes);
+router.use("/public", publicContestRoutes);
 
 // Authentication endpoints
 router.use("/auth", authRoutes);
@@ -43,6 +47,8 @@ router.use("/auth", authRoutes);
 router.use("/onboarding", onboardingRoutes);
 router.use("/kyc", kycRoutes);
 router.use("/profile", profileRoutes);
+router.use("/contests", contestsRoutes);
+router.use("/wallet", walletRoutes);
 
 // Future Web API endpoints
 // Markets

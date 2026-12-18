@@ -1,6 +1,7 @@
 const pool = require("../config/database");
 const { createNotification } = require("./profile-notification.service");
 const { reserveDemoUsdt } = require('./demo-usdt.service');
+const { ensurePracticeWallet, reservePracticeEntry, formatAtomicUsdt } = require('./practice/wallet.service');
 
 async function withTransaction(work) {
     const client = await pool.connect();
@@ -47,7 +48,57 @@ function normalizePredictionValue(value) {
     return Math.round(predictionValue * 10000) / 10000;
 }
 
-async function joinDemoContest({ userId, publicId, predictionValue }) {
+function normalizePracticePrediction(value) {
+    if (typeof value !== "string" && typeof value !== "number") throw operationalError(400, "A prediction is required");
+    const text = String(value).trim();
+    if (!/^\d{1,16}(?:\.\d{1,4})?$/.test(text) || !/[1-9]/.test(text)) {
+        throw operationalError(400, "predictionValue must be positive with up to 4 decimal places");
+    }
+    return text;
+}
+
+async function joinPracticeLocked(client, { userId, publicId, predictionValue }) {
+    const contest = await client.query(
+        `SELECT id, title, entry_atomic::text, status, player_capacity, player_count,
+                (opens_at > clock_timestamp()) AS not_started,
+                (COALESCE(live_at, closes_at) <= clock_timestamp()) AS entry_deadline_passed
+         FROM practice.contests WHERE public_id=$1 FOR UPDATE`, [publicId]);
+    if (!contest.rowCount) throw operationalError(404, "Demo contest was not found");
+    const row = contest.rows[0];
+    if (row.status !== "OPEN" || row.not_started) throw operationalError(409, "This demo contest is not open for entry");
+    if (row.entry_deadline_passed) throw operationalError(409, "The entry deadline has passed");
+    const existing = await client.query("SELECT 1 FROM practice.contest_entries WHERE contest_id=$1 AND user_id=$2", [row.id, userId]);
+    if (existing.rowCount) throw operationalError(409, "You have already joined this demo contest");
+    const entries = await client.query("SELECT COUNT(*)::integer AS count FROM practice.contest_entries WHERE contest_id=$1", [row.id]);
+    if (Number(entries.rows[0].count) !== Number(row.player_count)) throw operationalError(409, "Contest participant count is inconsistent");
+    if (Number(row.player_count) >= Number(row.player_capacity)) throw operationalError(409, "This demo contest is full");
+    const entry = await client.query(
+        `INSERT INTO practice.contest_entries (contest_id,user_id,entry_atomic,prediction_value)
+         VALUES ($1,$2,$3,$4) ON CONFLICT (contest_id,user_id) DO NOTHING
+         RETURNING id,status,joined_at,prediction_value`, [row.id,userId,row.entry_atomic,predictionValue]);
+    if (!entry.rowCount) throw operationalError(409, "You have already joined this demo contest");
+    await ensurePracticeWallet(client, userId);
+    await reservePracticeEntry(client, { userId, contestId: row.id, entryId: entry.rows[0].id });
+    const updated = await client.query(
+        `UPDATE practice.contests SET player_count=player_count+1,updated_at=NOW()
+         WHERE id=$1 AND player_count < player_capacity AND status='OPEN'
+           AND COALESCE(live_at,closes_at)>clock_timestamp() RETURNING id`, [row.id]);
+    if (!updated.rowCount) throw operationalError(409, "The entry deadline has passed or contest is full");
+    await createNotification(client, { userId, type: "CONTEST_JOINED", title: "Prediction submitted", message: `Your prediction for ${row.title} is active.`, metadata: { contestId: publicId, entryId: entry.rows[0].id } });
+    return { entry: { id: entry.rows[0].id, contestId: publicId, contestTitle: row.title, status: entry.rows[0].status, entryCredits: formatAtomicUsdt(row.entry_atomic), predictionValue: entry.rows[0].prediction_value, joinedAt: entry.rows[0].joined_at } };
+}
+
+    async function joinDemoContest({
+        userId,
+        publicId,
+        predictionValue,
+        requireDemoUsdt = false,
+        practice = false,
+    }) {
+    if (practice) {
+        const normalized = normalizePracticePrediction(predictionValue);
+        return withTransaction(client => joinPracticeLocked(client, { userId, publicId, predictionValue: normalized }));
+    }
     const normalizedPredictionValue = normalizePredictionValue(predictionValue);
     return withTransaction(async (client) => {
         const contest = await client.query(
@@ -57,13 +108,55 @@ async function joinDemoContest({ userId, publicId, predictionValue }) {
              WHERE public_id = $1 FOR UPDATE`, [publicId]
         );
         if (!contest.rowCount) throw operationalError(404, "Demo contest was not found");
-        const row = contest.rows[0];
-        if (row.status !== "OPEN") throw operationalError(409, "This demo contest is not open for entry");
-        if (row.entry_deadline_passed) throw operationalError(409, "The entry deadline has passed");
-        const entries = await client.query("SELECT COUNT(*)::INTEGER AS count FROM demo_contest_entries WHERE contest_id = $1", [row.id]);
-        if (entries.rows[0].count >= row.player_capacity) throw operationalError(409, "This demo contest is full");
-        const currency = await client.query('SELECT entry_atomic::text FROM demo_usdt_contests WHERE contest_id=$1', [row.id]);
-        if (currency.rowCount && normalizedPredictionValue === null) throw operationalError(400, 'A prediction is required');
+                const row = contest.rows[0];
+
+                const currency = await client.query(
+                    `SELECT entry_atomic::text
+                    FROM demo_usdt_contests
+                    WHERE contest_id = $1
+                    FOR SHARE`,
+                    [row.id]
+                );
+
+                if (requireDemoUsdt && !currency.rowCount) {
+                    throw operationalError(
+                        404,
+                        "Demo contest was not found"
+                    );
+                }
+
+                if (row.status !== "OPEN") {
+                    throw operationalError(
+                        409,
+                        "This demo contest is not open for entry"
+                    );
+                }
+
+                if (row.entry_deadline_passed) {
+                    throw operationalError(
+                        409,
+                        "The entry deadline has passed"
+                    );
+                }
+
+                const entries = await client.query(
+                    "SELECT COUNT(*)::INTEGER AS count FROM demo_contest_entries WHERE contest_id = $1",
+                    [row.id]
+                );
+
+                if (entries.rows[0].count >= row.player_capacity) {
+                    throw operationalError(
+                        409,
+                        "This demo contest is full"
+                    );
+                }
+
+                if (currency.rowCount && normalizedPredictionValue === null) {
+                    throw operationalError(
+                        400,
+                        "A prediction is required"
+                    );
+                }
         if (!currency.rowCount) {
             const account = await ensureAccount(client, userId);
             if (account.available_credits < row.entry_credits) throw operationalError(409, "Insufficient demo credits");
@@ -92,8 +185,38 @@ async function joinDemoContest({ userId, publicId, predictionValue }) {
     });
 }
 
-async function getMyDemoContests({ userId, status = "ALL" }) {
+async function getMyDemoContests({ userId, status = "ALL", practice = false }) {
     const requested = String(status).toUpperCase();
+    if (practice) {
+        if (!["ALL", "ACTIVE", "WON", "LOST", "CANCELLED"].includes(requested)) throw operationalError(400, "Invalid contest status");
+        const values = requested === "ALL" ? [userId] : [userId, requested];
+        const clause = requested === "ALL" ? "" : "AND entry.status = $2";
+        const result = await pool.query(
+            `SELECT entry.id, entry.status, entry.entry_atomic::text AS entry_credits,
+                    entry.prediction_value, entry.reward_atomic::text AS reward_credits,
+                    entry.settlement_rank, entry.joined_at, entry.settled_at,
+                    'DEMO_USDT' AS currency, contest.public_id, contest.title, contest.question,
+                    contest.status AS contest_status, contest.contest_type, contest.opens_at,
+                    contest.live_at, contest.closes_at, contest.settlement_value,
+                    contest.settlement_source, instrument.code AS instrument_code,
+                    instrument.display_name AS instrument_name,
+                    snapshot.value::text AS current_price, snapshot.observed_at AS price_observed_at
+             FROM practice.contest_entries entry
+             JOIN practice.contests contest ON contest.id = entry.contest_id
+             JOIN market_instruments instrument ON instrument.id = contest.instrument_id
+             LEFT JOIN LATERAL (
+                 SELECT value, observed_at
+                 FROM market_price_snapshots
+                 WHERE instrument_id = contest.instrument_id
+                 ORDER BY observed_at DESC
+                 LIMIT 1
+             ) snapshot ON TRUE
+             WHERE entry.user_id = $1 ${clause} ORDER BY entry.joined_at DESC, entry.id DESC`, values);
+        return { status: requested, entries: result.rows.map(row => ({ ...row,
+            entry_credits: formatAtomicUsdt(row.entry_credits),
+            reward_credits: formatAtomicUsdt(row.reward_credits),
+            demo_usdt_reward: formatAtomicUsdt(row.reward_credits) })) };
+    }
     if (!["ALL", "ACTIVE", "WON", "LOST"].includes(requested)) throw operationalError(400, "status must be ALL, ACTIVE, WON, or LOST");
     const values = requested === "ALL" ? [userId] : [userId, requested];
     const clause = requested === "ALL" ? "" : "AND entry.status = $2";

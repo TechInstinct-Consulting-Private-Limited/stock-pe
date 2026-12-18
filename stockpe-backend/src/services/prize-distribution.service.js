@@ -118,3 +118,76 @@ function calculateRankRewards(entries, finalValue, prizePoolAmount, distribution
 }
 
 module.exports = { DEFAULT_PRIZE_DISTRIBUTION, calculateRankRewards, cloneDefaultPrizeDistribution, normalizePrizeDistribution };
+
+// Practice uses exact fixed-point prices and rational rank weights.
+function practicePrice(value) {
+    if (typeof value !== 'string' && !(typeof value === 'number' && Number.isSafeInteger(value))) throw operationalError('Price must be an exact decimal string or safe integer');
+    const text = String(value).trim();
+    if (!/^\d{1,16}(?:\.\d{1,4})?$/.test(text)) throw operationalError('Invalid Practice price');
+    const [whole, fraction = ''] = text.split('.');
+    const result = BigInt(whole) * 10000n + BigInt(fraction.padEnd(4, '0'));
+    if (result <= 0n) throw operationalError('Price must be positive');
+    return result;
+}
+function practiceRules(distribution) {
+    const source = distribution == null ? cloneDefaultPrizeDistribution() : distribution;
+    if (!Array.isArray(source) || !source.length || source.length > 100) throw operationalError('Invalid Practice prize tiers');
+    const rules = source.map(t => {
+        if (!t || typeof t.label !== 'string' || !t.label.trim() || !Number.isInteger(t.startRank) || !Number.isInteger(t.endRank) || t.startRank < 1 || t.endRank < t.startRank || t.endRank > 100 || !['number','string'].includes(typeof t.percent) || !/^\d{1,3}(?:\.\d{1,2})?$/.test(String(t.percent))) throw operationalError('Invalid Practice prize tier');
+        const [w,f=''] = String(t.percent).split('.');
+        const bps = BigInt(w)*100n+BigInt(f.padEnd(2,'0'));
+        if (bps <= 0n) throw operationalError('Invalid Practice prize percentage');
+        return {...t,bps};
+    }).sort((a,b)=>a.startRank-b.startRank);
+    let end=0;
+    for(const t of rules) { if(t.startRank!==end+1) throw operationalError('Practice prize ranks must be contiguous from rank 1'); end=t.endRank; }
+    if(rules.reduce((s,t)=>s+t.bps,0n)!==10000n) throw operationalError('Practice prize percentages must total 100%');
+    return rules;
+}
+function calculatePracticeRankRewards(entries, finalValue, prizePoolAmount, distribution) {
+    const final=practicePrice(finalValue);
+    if (!(typeof prizePoolAmount==='bigint' || (typeof prizePoolAmount==='string' && /^\d+$/.test(prizePoolAmount)) || Number.isSafeInteger(prizePoolAmount))) throw operationalError('Invalid atomic prize pool');
+    const pool=BigInt(prizePoolAmount);
+    if(pool<=0n || pool>9223372036854775807n) throw operationalError('Invalid atomic prize pool');
+    const rules=practiceRules(distribution);
+    const ids=new Set();
+    const ranked=entries.map(entry=>{
+        if(typeof entry.id!=='string' || !entry.id || ids.has(entry.id)) throw operationalError('Invalid or duplicate entry ID');
+        ids.add(entry.id);
+        const delta=practicePrice(entry.prediction_value)-final;
+        const time=new Date(entry.joined_at).getTime();
+        if(entry.joined_at==null || !Number.isFinite(time)) throw operationalError('Invalid entry timestamp');
+        return {entry,distance:delta<0n?-delta:delta,time};
+    }).sort((a,b)=>a.distance<b.distance?-1:a.distance>b.distance?1:a.time-b.time||(a.entry.id<b.entry.id?-1:a.entry.id>b.entry.id?1:0));
+    if(!ranked.length) return [];
+    // A common denominator makes every per-slot weight an exact integer.
+    const denominator=rules.reduce((s,t)=>s*BigInt(t.endRank-t.startRank+1),1n);
+    const weights=[];
+    for(const t of rules) for(let i=t.startRank;i<=t.endRank;i++) weights[i-1]=t.bps*denominator/BigInt(t.endRank-t.startRank+1);
+    const total=weights.slice(0,ranked.length).reduce((s,w)=>s+w,0n);
+    const groups=[];
+    for(let i=0;i<ranked.length;) {
+        const start=i;
+        while(i<ranked.length && ranked[i].distance===ranked[start].distance) i++;
+        const weight=weights.slice(start,i).reduce((s,w)=>s+w,0n);
+        const numerator=pool*weight;
+        groups.push({start,end:i,amount:numerator/total,remainder:numerator%total});
+    }
+    let remaining=pool-groups.reduce((s,g)=>s+g.amount,0n);
+    const order=[...groups].sort((a,b)=>a.remainder>b.remainder?-1:a.remainder<b.remainder?1:a.start-b.start);
+    for(const g of order) { if(!remaining) break; g.amount++; remaining--; }
+    const results=new Map();
+    for(const g of groups) {
+        const shares=splitAmount(g.amount,g.end-g.start);
+        for(let i=g.start;i<g.end;i++) { const entry=ranked[i].entry; const reward=shares[i-g.start]; results.set(entry.id,{entry,rank:g.start+1,reward,isWinner:reward>0n}); }
+    }
+    return entries.map(e=>results.get(e.id));
+}
+module.exports.calculatePracticeRankRewards=calculatePracticeRankRewards;
+
+// Persist only JSON-safe validated fields, never internal BigInt weights.
+module.exports.normalizePracticePrizeDistribution = (distribution) => practiceRules(distribution).map(({label,startRank,endRank,bps}) => ({label:label.trim(),startRank,endRank,percent:Number(bps)/100}));
+module.exports.normalizePracticeSettlementValue = (value) => {
+    const atomic = practicePrice(value);
+    return `${atomic / 10000n}.${String(atomic % 10000n).padStart(4, '0')}`;
+};

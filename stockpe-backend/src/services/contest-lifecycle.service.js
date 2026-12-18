@@ -10,16 +10,15 @@ const SCHEDULED_TRANSITIONS = [
     { previousStatus: "LIVE", nextStatus: "CLOSED", dueColumn: "closes_at" },
 ];
 
-let runInFlight = null;
+const runs = new Map();
 
 function getScheduledTransitions() {
     return SCHEDULED_TRANSITIONS.map((transition) => ({ ...transition }));
 }
 
-async function runScheduledContestLifecycle() {
-    if (runInFlight) return runInFlight;
-
-    runInFlight = (async () => {
+async function runScheduledContestLifecycle({ practice = false } = {}) {
+    if (runs.has(practice)) return runs.get(practice);
+    const run = (async () => {
         const automaticSettlementEnabled = process.env.DEMO_AUTO_SETTLEMENT_ENABLED !== "false";
         if (automaticSettlementEnabled) {
             await syncDashboardMarketPrices();
@@ -32,7 +31,7 @@ async function runScheduledContestLifecycle() {
             // Ordered transitions let a delayed worker catch up safely.
             for (const transition of SCHEDULED_TRANSITIONS) {
                 const result = await client.query(
-                    `UPDATE demo_dashboard_contests
+                    `UPDATE ${practice ? "practice.contests" : "demo_dashboard_contests"}
                      SET status = $2, updated_at = NOW()
                      WHERE lifecycle_mode = 'SCHEDULED'
                        AND status = $1
@@ -43,7 +42,7 @@ async function runScheduledContestLifecycle() {
 
                 for (const contest of result.rows) {
                     await client.query(
-                        `INSERT INTO demo_contest_lifecycle_events
+                        `INSERT INTO ${practice ? "practice.contest_lifecycle_events" : "demo_contest_lifecycle_events"}
                          (contest_id, previous_status, next_status, trigger_source)
                          VALUES ($1, $2, $3, 'SCHEDULER')`,
                         [contest.id, transition.previousStatus, transition.nextStatus]
@@ -64,13 +63,13 @@ async function runScheduledContestLifecycle() {
             client.release();
         }
 
-        const { settlements } = automaticSettlementEnabled ? await autoSettleScheduledContests() : { settlements: [] };
+        const { settlements } = automaticSettlementEnabled ? await autoSettleScheduledContests({ practice }) : { settlements: [] };
         for (const transition of transitions) {
-            try { await notifyContestLifecycle(transition.publicId, transition.status); }
+            try { await notifyContestLifecycle(transition.publicId, transition.status, { practice }); }
             catch (error) { console.error(`[Notifications] Lifecycle notification skipped for ${transition.publicId}:`, error.message); }
         }
         for (const settlement of settlements) {
-            try { await notifyContestLifecycle(settlement.publicId, "SETTLED"); }
+            try { await notifyContestLifecycle(settlement.publicId, "SETTLED", { practice }); }
             catch (error) { console.error(`[Notifications] Settlement notification skipped for ${settlement.publicId}:`, error.message); }
         }
         try { await sendDueCampaigns(); }
@@ -78,16 +77,17 @@ async function runScheduledContestLifecycle() {
         return { transitions, settlements };
     })();
 
+    runs.set(practice, run);
     try {
-        return await runInFlight;
+        return await run;
     } finally {
-        runInFlight = null;
+        runs.delete(practice);
     }
 }
 
-function startContestLifecycleScheduler({ intervalMs = 60_000, logger = console } = {}) {
+function startContestLifecycleScheduler({ intervalMs = 60_000, logger = console, practice = false } = {}) {
     const safeIntervalMs = Math.max(15_000, Number(intervalMs) || 60_000);
-    const tick = () => runScheduledContestLifecycle()
+    const tick = () => runScheduledContestLifecycle({ practice })
         .then(({ transitions, settlements }) => {
             if (transitions.length) logger.info(`[ContestLifecycle] Advanced ${transitions.length} contest(s)`);
             if (settlements.length) logger.info(`[ContestLifecycle] Automatically settled ${settlements.length} demo contest(s)`);
