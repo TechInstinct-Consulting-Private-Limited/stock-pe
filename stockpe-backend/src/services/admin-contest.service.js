@@ -3,7 +3,12 @@ const { createNotification, notifyContestCreated, notifyContestLifecycle } = req
 const { formatAtomicUsdt, settlePracticeEntry, refundPracticeEntry } = require("./practice/wallet.service");
 const { toAtomicUsdt } = require("../utils/usdt-amount");
 const { settleDemoUsdtEntry, refundDemoUsdtEntry, atomicToDemoUsdt } = require('./demo-usdt.service');
-const { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES } = require('./contest-bulk-schedule.service');
+const {
+    buildTradingSchedule,
+    makePublicId,
+    makePracticePublicId,
+    CONTEST_TEMPLATE_RULES
+} = require("./contest-bulk-schedule.service");
 const { calculateRankRewards, normalizePrizeDistribution, calculatePracticeRankRewards, normalizePracticePrizeDistribution, normalizePracticeSettlementValue } = require('./prize-distribution.service');
 
 const CONTEST_STATUSES = new Set(["DRAFT", "SOON", "OPEN", "LIVE", "CLOSED", "SETTLED", "CANCELLED"]);
@@ -25,6 +30,13 @@ function operationalError(statusCode, message) {
     error.statusCode = statusCode;
     error.isOperational = true;
     return error;
+}
+
+function isPracticeConfigurationDuplicate(error) {
+    return (
+        error?.code === "23505" &&
+        error?.constraint === "uq_practice_contest_configuration"
+    );
 }
 
 function asDate(value, fieldName) {
@@ -179,21 +191,52 @@ async function createContest({ adminUserId, input, practice = false }) {
         if (!instrument.rowCount) throw operationalError(400, "Active instrument was not found");
         // Both storage paths share validation, transaction, audit and notification logic.
         // The Practice path is not selected by any existing HTTP controller.
-        const result = await client.query(
-            practice ? `INSERT INTO practice.contests (
-                public_id, instrument_id, title, question, status, entry_atomic,
-                prize_pool_atomic, player_capacity, opens_at, live_at, closes_at,
-                lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-             RETURNING id, public_id, status` : `INSERT INTO demo_dashboard_contests (
-                public_id, instrument_id, title, question, status, entry_credits, prize_pool_credits,
-                player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-             RETURNING id, public_id, status`,
-            [contest.publicId, instrument.rows[0].id, contest.title, contest.question, status, practice ? contest.entryAtomic : contest.entryCredits,
-                practice ? contest.prizePoolAtomic : contest.prizePoolCredits, contest.playerCapacity, contest.opensAt, contest.liveAt, contest.closesAt, contest.lifecycleMode, contest.contestType, settlementSource,
-                JSON.stringify(contest.prizeDistribution), Number.isInteger(input.displayOrder) ? input.displayOrder : 0]
-        );
+  const result = await client.query(
+    practice
+        ? `INSERT INTO practice.contests (
+            public_id, instrument_id, title, question,
+            status, entry_atomic, prize_pool_atomic,
+            player_capacity, opens_at, live_at, closes_at,
+            lifecycle_mode, contest_type, settlement_source,
+            prize_distribution, display_order, settlement_policy
+        ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+            CASE
+                WHEN $12 = 'SCHEDULED'
+                THEN 'YAHOO_TARGET_MINUTE_V1'
+                ELSE NULL
+            END
+        )
+        RETURNING id, public_id, status`
+        : `INSERT INTO demo_dashboard_contests (
+            public_id, instrument_id, title, question,
+            status, entry_credits, prize_pool_credits,
+            player_capacity, opens_at, live_at, closes_at,
+            lifecycle_mode, contest_type, settlement_source,
+            prize_distribution, display_order
+        ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+        )
+        RETURNING id, public_id, status`,
+    [
+        contest.publicId,
+        instrument.rows[0].id,
+        contest.title,
+        contest.question,
+        status,
+        practice ? contest.entryAtomic : contest.entryCredits,
+        practice ? contest.prizePoolAtomic : contest.prizePoolCredits,
+        contest.playerCapacity,
+        contest.opensAt,
+        contest.liveAt,
+        contest.closesAt,
+        contest.lifecycleMode,
+        contest.contestType,
+        settlementSource,
+        JSON.stringify(contest.prizeDistribution),
+        Number.isInteger(input.displayOrder) ? input.displayOrder : 0
+    ]
+);
         if (!practice && input.currency === 'DEMO_USDT') {
             await client.query(
                 `INSERT INTO demo_usdt_contests (contest_id, entry_atomic, prize_pool_atomic) VALUES ($1,$2,$3)`,
@@ -206,11 +249,30 @@ async function createContest({ adminUserId, input, practice = false }) {
         }
         await client.query("COMMIT");
         return result.rows[0];
-    } catch (error) {
-        await client.query("ROLLBACK");
-        if (error.code === "23505") throw operationalError(409, "A contest with this publicId already exists");
-        throw error;
-    } finally {
+    }  catch (error) {
+            await client.query("ROLLBACK");
+
+            if (practice && isPracticeConfigurationDuplicate(error)) {
+                throw operationalError(
+                    409,
+                    "A contest with the same configuration already exists."
+                );
+            }
+
+            if (error.code === "23505") {
+                throw operationalError(
+                    409,
+                    "A contest with this publicId already exists"
+                );
+            }
+
+            throw error;
+        }
+
+
+
+
+    finally {
         client.release();
     }
 }
@@ -262,30 +324,71 @@ async function createBulkScheduledContests({ adminUserId, input, practice = fals
 
         const created = [];
         for (const [index, slot] of schedule.items.entries()) {
-            // Contest type is part of the public identity. One index can therefore
-            // have Day Open, 10 AM, Midday, and Closing contests for the same
-            // target date, while an identical index + type + date remains unique.
-            const publicId = makePublicId(instrumentCode, slot.date, index + 1, slot.contestType);
+                    // Practice contest identity is independent of batch sequence.
+                    // Business-level duplicate protection is enforced separately.
+                    const publicId = practice
+                        ? makePracticePublicId(
+                            instrumentCode,
+                            slot.date,
+                            slot.contestType
+                        )
+                        : makePublicId(
+                            instrumentCode,
+                            slot.date,
+                            index + 1,
+                            slot.contestType
+                        );
             const rule = slot.contestType ? CONTEST_TEMPLATE_RULES[slot.contestType] : null;
             const title = `${instrument.rows[0].display_name} ${rule?.label || "Daily Prediction"}`;
             const targetLabel = rule?.targetTime ? `${rule.targetTime} IST` : "scheduled close";
             const question = `Predict the ${instrument.rows[0].display_name} value at ${targetLabel} for ${slot.date}.`;
             if (practice && !/^[a-z0-9][a-z0-9-]{2,79}$/.test(publicId)) throw operationalError(400, "Invalid publicId");
-            const result = await client.query(
-                practice ? `INSERT INTO practice.contests (
-                    public_id, instrument_id, title, question, status, entry_atomic, prize_pool_atomic,
-                    player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
-                 ) VALUES ($1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,'SCHEDULED',$11,$12,$13,$14)
-                 RETURNING id, public_id, opens_at, live_at, closes_at` : `INSERT INTO demo_dashboard_contests (
-                    public_id, instrument_id, title, question, status, entry_credits, prize_pool_credits,
-                    player_capacity, opens_at, live_at, closes_at, lifecycle_mode, contest_type, settlement_source, prize_distribution, display_order
-                 ) VALUES ($1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,'SCHEDULED',$11,$12,$13,$14)
-                 RETURNING id, public_id, opens_at, live_at, closes_at`,
-                [publicId, instrument.rows[0].id, title, question, practice ? practiceAmounts.entryAtomic : entryCredits, practice ? practiceAmounts.prizePoolAtomic : prizePoolCredits, playerCapacity,
-                    slot.opensAt, slot.liveAt, slot.closesAt, slot.contestType || "CUSTOM",
-                    settlementSource,
-                    practice ? prizeDistribution : JSON.stringify(normalizePrizeDistribution(input.prizeDistribution)), index]
-            );
+       const result = await client.query(
+    practice
+        ? `INSERT INTO practice.contests (
+            public_id, instrument_id, title, question,
+            status, entry_atomic, prize_pool_atomic,
+            player_capacity, opens_at, live_at, closes_at,
+            lifecycle_mode, contest_type, settlement_source,
+            prize_distribution, display_order, settlement_policy
+        ) VALUES (
+            $1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,
+            'SCHEDULED',$11,$12,$13,$14,
+            'YAHOO_TARGET_MINUTE_V1'
+        )
+        RETURNING id, public_id, opens_at, live_at, closes_at`
+        : `INSERT INTO demo_dashboard_contests (
+            public_id, instrument_id, title, question,
+            status, entry_credits, prize_pool_credits,
+            player_capacity, opens_at, live_at, closes_at,
+            lifecycle_mode, contest_type, settlement_source,
+            prize_distribution, display_order
+        ) VALUES (
+            $1,$2,$3,$4,'SOON',$5,$6,$7,$8,$9,$10,
+            'SCHEDULED',$11,$12,$13,$14
+        )
+        RETURNING id, public_id, opens_at, live_at, closes_at`,
+    [
+        publicId,
+        instrument.rows[0].id,
+        title,
+        question,
+        practice ? practiceAmounts.entryAtomic : entryCredits,
+        practice ? practiceAmounts.prizePoolAtomic : prizePoolCredits,
+        playerCapacity,
+        slot.opensAt,
+        slot.liveAt,
+        slot.closesAt,
+        slot.contestType || "CUSTOM",
+        settlementSource,
+        practice
+            ? prizeDistribution
+            : JSON.stringify(
+                normalizePrizeDistribution(input.prizeDistribution)
+            ),
+        index
+    ]
+);
             if (!practice && input.currency === "DEMO_USDT") {
                 await client.query(
                     "INSERT INTO demo_usdt_contests (contest_id, entry_atomic, prize_pool_atomic) VALUES ($1,$2,$3)",
@@ -300,11 +403,25 @@ async function createBulkScheduledContests({ adminUserId, input, practice = fals
         return { created, skipped: schedule.skipped };
     } catch (error) {
         await client.query("ROLLBACK");
-        if (error.code === "23505") throw operationalError(409, "A scheduled contest already exists for at least one selected date");
+
+        if (practice && isPracticeConfigurationDuplicate(error)) {
+            throw operationalError(
+                409,
+                "A contest with the same configuration already exists for at least one selected date. No contests were created."
+            );
+        }
+
+        if (error.code === "23505") {
+            throw operationalError(
+                409,
+                "A scheduled contest already exists for at least one selected date"
+            );
+        }
+
         throw error;
-    } finally {
-        client.release();
-    }
+    }finally {
+            client.release();
+        }
 }
 
 async function updateContest({ adminUserId, publicId, input, practice = false }) {
@@ -342,12 +459,20 @@ async function updateContest({ adminUserId, publicId, input, practice = false })
         await audit(client, adminUserId, "CONTEST_UPDATED", existing.rows[0].id, { publicId });
         await client.query("COMMIT");
         return { publicId, status: existing.rows[0].status };
-    } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-    } finally {
-        client.release();
-    }
+        } catch (error) {
+            await client.query("ROLLBACK");
+
+            if (practice && isPracticeConfigurationDuplicate(error)) {
+                throw operationalError(
+                    409,
+                    "Another contest with the same configuration already exists."
+                );
+            }
+
+            throw error;
+        }finally {
+                client.release();
+            }
 }
 
 function calculateWinnerRewards(entries, finalValue, prizePoolCredits, prizeDistribution) {
@@ -459,14 +584,72 @@ async function settleLockedPracticeContest({ client, contest, publicId, finalVal
     return { winnerCount: rewards.filter(result => result.isWinner).length, totalRewardCredits: formatAtomicUsdt(total) };
 }
 
-async function settleContest({ adminUserId, publicId, closingValue, settlementNotes, practice = false }) {
+async function settleContest({
+    adminUserId,
+    publicId,
+    closingValue,
+    settlementNotes,
+    settlementSource,
+    sourceReference,
+    marketValueVerified,
+    practice = false,
+}) {
     const finalValue = practice ? normalizePracticeSettlementValue(closingValue) : Number(closingValue);
     if (!practice && (!Number.isFinite(finalValue) || finalValue <= 0)) throw operationalError(400, "closingValue must be a positive number");
+    const reason = typeof settlementNotes === "string"
+    ? settlementNotes.trim()
+    : "";
+
+const source = typeof settlementSource === "string"
+    ? settlementSource.trim()
+    : "";
+
+const reference = typeof sourceReference === "string"
+    ? sourceReference.trim()
+    : "";
+
+if (practice) {
+    if (!adminUserId) {
+        throw operationalError(403, "Admin authorization required");
+    }
+
+    if (reason.length < 10 || reason.length > 1000) {
+        throw operationalError(
+            400,
+            "Settlement reason must contain 10 to 1000 characters"
+        );
+    }
+
+    if (!["NSE", "BSE", "DHAN", "OTHER"].includes(source)) {
+        throw operationalError(
+            400,
+            "Valid market data source required"
+        );
+    }
+
+    if (!reference || reference.length > 500) {
+        throw operationalError(
+            400,
+            "Valid market data source reference required"
+        );
+    }
+
+    if (marketValueVerified !== true) {
+        throw operationalError(
+            400,
+            "Market value verification confirmation required"
+        );
+    }
+}
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const contestResult = await client.query(
-            practice ? `SELECT id, status, prize_pool_atomic::text, prize_distribution, player_count FROM practice.contests
+        practice ? `SELECT id, status, prize_pool_atomic::text,
+            prize_distribution, player_count,
+            lifecycle_mode, closes_at,
+            (closes_at <= NOW()) AS target_reached
+            FROM practice.contests
              WHERE public_id=$1 FOR UPDATE` : `SELECT id, status, prize_pool_credits, prize_distribution FROM demo_dashboard_contests
              WHERE public_id=$1 FOR UPDATE`, [publicId]
         );
@@ -474,10 +657,53 @@ async function settleContest({ adminUserId, publicId, closingValue, settlementNo
         const contest = contestResult.rows[0];
         if (contest.status !== "CLOSED") throw operationalError(409, "Only CLOSED contests can be settled");
 
-        const settlement = await (practice ? settleLockedPracticeContest : settleLockedContest)({ client, contest, publicId, finalValue, settlementNotes });
-        await audit(client, adminUserId, "CONTEST_SETTLED", contest.id, {
-            publicId, closingValue: finalValue, winnerCount: settlement.winnerCount,
+        if (
+            practice &&
+            contest.lifecycle_mode === "SCHEDULED" &&
+            contest.target_reached !== true
+        ) {
+            throw operationalError(
+                409,
+                "Scheduled contest target time has not been reached"
+            );
+        }
+
+      const settlement = await (
+            practice
+                ? settleLockedPracticeContest
+                : settleLockedContest
+        )({
+            client,
+            contest,
+            publicId,
+            finalValue,
+            settlementNotes: practice
+                ? `Manual settlement: ${reason}\nSource reference: ${reference}`
+                : settlementNotes,
+            settlementSource: practice ? source : null,
         });
+await audit(
+    client,
+    adminUserId,
+    "CONTEST_SETTLED",
+    contest.id,
+    {
+        publicId,
+        closingValue: finalValue,
+        winnerCount: settlement.winnerCount,
+
+        ...(practice ? {
+            settlementMethod: "MANUAL",
+            settlementSource: source,
+            sourceReference: reference,
+            settlementReason: reason,
+            marketValueVerified: true,
+            targetAt: contest.closes_at,
+        } : {}),
+    }
+);
+
+
         if (practice) await client.query(
             `INSERT INTO practice.contest_lifecycle_events (contest_id,previous_status,next_status,trigger_source,actor_user_id)
              VALUES ($1,'CLOSED','SETTLED','ADMIN',$2)`, [contest.id, adminUserId]);
@@ -494,73 +720,194 @@ async function settleContest({ adminUserId, publicId, closingValue, settlementNo
 }
 
 async function autoSettleScheduledContests({ practice = false } = {}) {
-    const table = practice ? "practice.contests" : "demo_dashboard_contests";
+    const table = practice
+        ? "practice.contests"
+        : "demo_dashboard_contests";
+
     const candidates = await pool.query(
-        `SELECT public_id FROM ${table}
-         WHERE lifecycle_mode='SCHEDULED' AND status='CLOSED'
-         ORDER BY closes_at ASC
-         LIMIT 50`
+        practice
+            ? `SELECT contest.public_id
+               FROM practice.contests contest
+               WHERE contest.lifecycle_mode = 'SCHEDULED'
+                 AND contest.status = 'CLOSED'
+               AND contest.closes_at <= NOW() - INTERVAL '2 minutes'
+                AND contest.settlement_policy = 'YAHOO_TARGET_MINUTE_V1'
+                 AND EXISTS (
+                     SELECT 1
+                     FROM market_settlement_observations observation
+                     WHERE observation.instrument_id = contest.instrument_id
+                       AND observation.exchange_at = contest.closes_at
+                      AND observation.provider_key = 'yahoo-chart'
+                        AND observation.observation_type = CASE
+                            WHEN contest.contest_type = 'DAY_OPEN'
+                                THEN 'DAILY_OPEN'
+                            WHEN contest.contest_type IN (
+                                'CLOSING', 'NEXT_DAY_CLOSE'
+                            )
+                                THEN 'DAILY_CLOSE'
+                            ELSE 'MINUTE_OPEN'
+                        END
+                     GROUP BY observation.exchange_at
+                     HAVING COUNT(DISTINCT observation.market_value) = 1
+                        AND MAX(observation.received_at)
+                            <= NOW() - INTERVAL '30 seconds'
+                 )
+               ORDER BY contest.closes_at ASC, contest.id ASC
+               LIMIT 50`
+            : `SELECT public_id FROM ${table}
+               WHERE lifecycle_mode = 'SCHEDULED'
+                 AND status = 'CLOSED'
+               ORDER BY closes_at ASC
+               LIMIT 50`
     );
+
     const settlements = [];
 
     for (const candidate of candidates.rows) {
         const client = await pool.connect();
+
         try {
             await client.query("BEGIN");
+
             const contestResult = await client.query(
-            `SELECT id, public_id, status, ${practice ? "prize_pool_atomic::text, player_count" : "prize_pool_credits"}, prize_distribution, instrument_id, closes_at
+                `SELECT id, public_id, status,
+                    ${practice
+                        ? "prize_pool_atomic::text, player_count, contest_type, settlement_policy"
+                        : "prize_pool_credits"},
+                    prize_distribution, instrument_id, closes_at
                  FROM ${table}
-                 WHERE public_id=$1 AND lifecycle_mode='SCHEDULED'
+                 WHERE public_id = $1
+                   AND lifecycle_mode = 'SCHEDULED'
                  FOR UPDATE`,
                 [candidate.public_id]
             );
-            if (!contestResult.rowCount || contestResult.rows[0].status !== "CLOSED") {
+
+            if (
+                !contestResult.rowCount ||
+                contestResult.rows[0].status !== "CLOSED"
+            ) {
                 await client.query("COMMIT");
                 continue;
             }
 
             const contest = contestResult.rows[0];
-            const snapshotResult = await client.query(
-                `SELECT value::TEXT AS value, observed_at, provider_key
-                 FROM market_price_snapshots
-                 WHERE instrument_id=$1
-                   AND observed_at >= $2::timestamptz - INTERVAL '10 minutes'
-                   AND observed_at <= $2::timestamptz + INTERVAL '10 minutes'
-                 ORDER BY ABS(EXTRACT(EPOCH FROM observed_at - $2::timestamptz)) ASC,
-                          observed_at DESC
-                 LIMIT 1`,
-                [contest.instrument_id, contest.closes_at]
-            );
+
+            if (
+                practice &&
+                contest.settlement_policy !== "YAHOO_TARGET_MINUTE_V1"
+            ) {
+                await client.query("COMMIT");
+                continue;
+            }
+
+         const observationType =
+            contest.contest_type === "DAY_OPEN"
+                ? "DAILY_OPEN"
+                : ["CLOSING", "NEXT_DAY_CLOSE"].includes(
+                    contest.contest_type
+                )
+                    ? "DAILY_CLOSE"
+                    : "MINUTE_OPEN";
+
+            const snapshotResult = practice
+                ? await client.query(
+                    `SELECT
+                        MIN(market_value)::text AS value,
+                        exchange_at AS observed_at,
+                        MIN(provider_key) AS provider_key,
+                        MIN(source_timestamp) AS source_timestamp
+                     FROM market_settlement_observations
+                     WHERE instrument_id = $1
+                       AND exchange_at = $2::timestamptz
+                       AND observation_type = $3
+                       AND provider_key = 'yahoo-chart'
+                     GROUP BY exchange_at
+                     HAVING COUNT(DISTINCT market_value) = 1
+                        AND MAX(received_at)
+                            <= NOW() - INTERVAL '30 seconds'`,
+                    [
+                        contest.instrument_id,
+                        contest.closes_at,
+                        observationType,
+                    ]
+                )
+                : await client.query(
+                    `SELECT value::text AS value,
+                            observed_at,
+                            provider_key
+                     FROM market_price_snapshots
+                     WHERE instrument_id = $1
+                       AND observed_at >= $2::timestamptz
+                           - INTERVAL '10 minutes'
+                       AND observed_at <= $2::timestamptz
+                           + INTERVAL '10 minutes'
+                     ORDER BY ABS(
+                         EXTRACT(EPOCH FROM observed_at - $2::timestamptz)
+                     ) ASC, observed_at DESC
+                     LIMIT 1`,
+                    [contest.instrument_id, contest.closes_at]
+                );
+
             if (!snapshotResult.rowCount) {
                 await client.query("COMMIT");
                 continue;
             }
 
             const snapshot = snapshotResult.rows[0];
-            const closingValue = practice ? normalizePracticeSettlementValue(snapshot.value) : Number(snapshot.value);
-            if (!practice && (!Number.isFinite(closingValue) || closingValue <= 0)) {
+
+            const closingValue = practice
+                ? normalizePracticeSettlementValue(snapshot.value)
+                : Number(snapshot.value);
+
+            if (
+                !practice &&
+                (!Number.isFinite(closingValue) || closingValue <= 0)
+            ) {
                 await client.query("COMMIT");
                 continue;
             }
 
-            const settlement = await (practice ? settleLockedPracticeContest : settleLockedContest)({
+            const settlement = await (
+                practice
+                    ? settleLockedPracticeContest
+                    : settleLockedContest
+            )({
                 client,
                 contest,
                 publicId: contest.public_id,
                 finalValue: closingValue,
+
                 settlementSource: practice
-                    ? `Verified ${snapshot.provider_key} snapshot at ${snapshot.observed_at.toISOString()}`
+                    ? `Yahoo Finance (${observationType})`
                     : null,
-                settlementNotes: `Automatic demo settlement using ${snapshot.provider_key} snapshot observed near the scheduled closing time at ${snapshot.observed_at.toISOString()}. Not an official market close.`,
-                notificationPrefix: "Automatic demo settlement: ",
+
+                settlementNotes: practice
+                    ? JSON.stringify({
+                        method: "AUTOMATIC",
+                        policy: contest.settlement_policy,
+                        provider: snapshot.provider_key,
+                        observationType,
+                        targetAt: snapshot.observed_at.toISOString(),
+                        sourceTimestamp: snapshot.source_timestamp,
+                        settlementValue: closingValue,
+                    })
+                    : `Automatic demo settlement using ${snapshot.provider_key} snapshot observed near the scheduled closing time at ${snapshot.observed_at.toISOString()}. Not an official market close.`,
+notificationPrefix: "Automatic demo settlement: ",
             });
+
             await client.query(
-                `INSERT INTO ${practice ? "practice.contest_lifecycle_events" : "demo_contest_lifecycle_events"}
+                `INSERT INTO ${
+                    practice
+                        ? "practice.contest_lifecycle_events"
+                        : "demo_contest_lifecycle_events"
+                }
                  (contest_id, previous_status, next_status, trigger_source)
-                 VALUES ($1,'CLOSED','SETTLED','SCHEDULER')`,
+                 VALUES ($1, 'CLOSED', 'SETTLED', 'SCHEDULER')`,
                 [contest.id]
             );
+
             await client.query("COMMIT");
+
             settlements.push({
                 publicId: contest.public_id,
                 closingValue,
@@ -568,13 +915,19 @@ async function autoSettleScheduledContests({ practice = false } = {}) {
                 totalRewardCredits: settlement.totalRewardCredits,
                 status: "SETTLED",
             });
+
         } catch (error) {
             await client.query("ROLLBACK");
-            console.error(`[ContestLifecycle] Automatic settlement skipped for ${candidate.public_id}:`, error.message);
+
+            console.error(
+                `[ContestLifecycle] Automatic settlement skipped for ${candidate.public_id}:`,
+                error.message
+            );
         } finally {
             client.release();
         }
     }
+
     return { settlements };
 }
 

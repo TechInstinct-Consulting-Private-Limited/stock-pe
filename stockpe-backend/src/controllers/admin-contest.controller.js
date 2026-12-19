@@ -5,6 +5,8 @@ const notifications = require("../services/admin-notification.service");
 const dashboard = require("../services/admin-dashboard.service");
 const tutorials = require("../services/profile-tutorial.service");
 
+const { buildTradingSchedule } = require("../services/contest-bulk-schedule.service");
+
 function respond(handler) {
     return async (req, res, next) => {
         try { return res.status(200).json({ success: true, ...(await handler(req)) }); }
@@ -23,18 +25,81 @@ const update = respond(async (req) => ({ contest: await service.updateContest({ 
 // the Practice domain or select Real mode.
 const listPractice = respond(async (req) => ({ contests: await service.listContests({ status: req.query.status, practice: true }) }));
 const detailsPractice = respond(async (req) => ({ ...(await service.getContestDetails(req.params.publicId, { practice: true })) }));
-const createPractice = respond(async (req) => ({ contest: await service.createContest({ adminUserId: req.admin.userId, input: req.body, practice: true }) }));
-const updatePractice = respond(async (req) => ({ contest: await service.updateContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, input: req.body, practice: true }) }));
-const changePracticeStatus = respond(async (req) => ({ contest: await service.changeContestStatus({ adminUserId: req.admin.userId, publicId: req.params.publicId, status: req.body?.status, reason: req.body?.reason, practice: true }) }));
-const settlePractice = respond(async (req) => {
-    const body = req.body;
-    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !["closingValue", "settlementNotes"].includes(key))) {
-        const error = new Error("Invalid Practice settlement request");
+const practiceInput = (body) => ({ ...(body || {}), currency: "DEMO_USDT" });
+const createPractice = respond(async (req) => ({ contest: await service.createContest({ adminUserId: req.admin.userId, input: practiceInput(req.body), practice: true }) }));
+const createPracticeBulkSchedule = respond(async (req) => ({ schedule: await service.createBulkScheduledContests({ adminUserId: req.admin.userId, input: practiceInput(req.body), practice: true }) }));
+
+
+const previewPracticeBulkSchedule = respond(async (req) => {
+    const input = req.body || {};
+
+    const excludedDates = input.excludedDates ?? [];
+
+    if (!Array.isArray(excludedDates)) {
+        const error = new Error("excludedDates must be an array");
         error.statusCode = 400;
         error.isOperational = true;
         throw error;
     }
-    return { contest: await service.settleContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, closingValue: body.closingValue, settlementNotes: body.settlementNotes, practice: true }) };
+
+    const schedule = buildTradingSchedule({
+        startDate: input.startDate,
+        tradingDays: input.tradingDays,
+        contestType: input.contestType,
+        opensTime: input.opensTime || "09:15",
+        liveTime: input.liveTime || "15:15",
+        closesTime: input.closesTime || "15:35",
+        excludedDates
+    });
+
+    return { schedule };
+});
+
+
+
+const updatePractice = respond(async (req) => ({ contest: await service.updateContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, input: practiceInput(req.body), practice: true }) }));
+const changePracticeStatus = respond(async (req) => ({ contest: await service.changeContestStatus({ adminUserId: req.admin.userId, publicId: req.params.publicId, status: req.body?.status, reason: req.body?.reason, practice: true }) }));
+const settlePractice = respond(async (req) => {
+    const body = req.body;
+
+    const allowedFields = [
+        "closingValue",
+        "settlementNotes",
+        "settlementSource",
+        "sourceReference",
+        "marketValueVerified",
+    ];
+
+    if (
+        !body ||
+        typeof body !== "object" ||
+        Array.isArray(body) ||
+        Object.keys(body).some(
+            (key) => !allowedFields.includes(key)
+        )
+    ) {
+        const error = new Error(
+            "Invalid Practice settlement request"
+        );
+
+        error.statusCode = 400;
+        error.isOperational = true;
+
+        throw error;
+    }
+
+    return {
+        contest: await service.settleContest({
+            adminUserId: req.admin.userId,
+            publicId: req.params.publicId,
+            closingValue: body.closingValue,
+            settlementNotes: body.settlementNotes,
+            settlementSource: body.settlementSource,
+            sourceReference: body.sourceReference,
+            marketValueVerified: body.marketValueVerified,
+            practice: true,
+        }),
+    };
 });
 const changeStatus = respond(async (req) => ({ contest: await service.changeContestStatus({ adminUserId: req.admin.userId, publicId: req.params.publicId, ...req.body }) }));
 const settle = respond(async (req) => ({ contest: await service.settleContest({ adminUserId: req.admin.userId, publicId: req.params.publicId, ...req.body }) }));
@@ -61,4 +126,4 @@ const updateTutorial = respond(async (req) => ({ tutorial: await tutorials.updat
 const requestTutorialVideoUpload = respond(async (req) => ({ upload: await tutorials.requestVideoUpload({ key: req.params.key, input: req.body || {} }) }));
 const completeTutorialVideoUpload = respond(async (req) => ({ tutorial: await tutorials.completeVideoUpload({ key: req.params.key, input: req.body || {} }) }));
 
-module.exports = { approvePayout, changePracticeStatus, changeStatus, completePayout, completeTutorialVideoUpload, create, createBulkSchedule, createNotificationCampaign, createPayout, createPractice, dashboardOverview, details, detailsPractice, entries, list, listNotifications, listPayouts, listPractice, listTutorials, listUsers, listWallets, notificationMetrics, notificationTemplates, rejectPayout, requestTutorialVideoUpload, settle, settlePractice, update, updatePractice, updateTutorial, userActivity, userContests, userKyc, userNotifications, userOverview, userWallet };
+module.exports = { approvePayout, changePracticeStatus, changeStatus, completePayout, completeTutorialVideoUpload, create, createBulkSchedule, createNotificationCampaign, createPayout, createPractice, createPracticeBulkSchedule, dashboardOverview, details, detailsPractice, entries, list, listNotifications, listPayouts, listPractice, listTutorials, listUsers, listWallets, notificationMetrics, notificationTemplates, rejectPayout, requestTutorialVideoUpload, settle, settlePractice, update, updatePractice, updateTutorial, userActivity, userContests, userKyc, userNotifications, userOverview, userWallet, previewPracticeBulkSchedule, };

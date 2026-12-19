@@ -17,6 +17,16 @@ const client = {
         }
         if (sql.includes("INSERT INTO practice.contests") || sql.includes("INSERT INTO demo_dashboard_contests")) {
             if (failure === "duplicate") throw Object.assign(new Error("duplicate"), { code: "23505" });
+
+            if (failure === "configuration-duplicate") {
+    throw Object.assign(
+        new Error("duplicate configuration"),
+        {
+            code: "23505",
+            constraint: "uq_practice_contest_configuration"
+        }
+    );
+}
             return { rowCount: 1, rows: [{ id: "contest-id", public_id: params[0], status: params[4] }] };
         }
         if (sql.includes("INSERT INTO admin_audit_logs") && failure === "audit") throw new Error("audit failed");
@@ -84,4 +94,22 @@ test("existing caller without Practice flag retains legacy storage", async () =>
     assert.equal(has("INSERT INTO demo_usdt_contests"), true);
     assert.equal(has("INSERT INTO practice.contests"), false);
     assert.equal(has("COMMIT"), true);
+});
+
+test("Practice duplicate configuration returns conflict and rolls back", async () => {
+    failure = "configuration-duplicate";
+
+    await assert.rejects(run(), {
+        statusCode: 409,
+        message: "A contest with the same configuration already exists."
+    });
+
+    assert.equal(has("COMMIT"), false);
+    assert.equal(has("NOTIFY"), false);
+    assert.equal(has("INSERT INTO admin_audit_logs"), false);
+
+    assert.deepEqual(
+        calls.slice(-2).map(c => c.sql),
+        ["ROLLBACK", "RELEASE"]
+    );
 });

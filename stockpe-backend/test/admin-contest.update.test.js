@@ -10,6 +10,20 @@ const client = {
         if (sql.includes("SELECT 1 FROM practice.contest_entries")) return {rowCount:state.entries, rows:state.entries ? [{}] : []};
         if (sql.includes("SELECT id FROM market_instruments")) return {rowCount:state.instrument ? 1 : 0, rows:state.instrument ? [{id:"instrument-id"}] : []};
         if (sql.includes("INSERT INTO admin_audit_logs") && state.auditFailure) throw new Error("audit failed");
+
+        if (
+            sql.includes("UPDATE practice.contests") &&
+            state.configurationDuplicate
+        ) {
+            throw Object.assign(
+                new Error("duplicate configuration"),
+                {
+                    code: "23505",
+                    constraint: "uq_practice_contest_configuration"
+                }
+            );
+        }
+
         return {rowCount:1, rows:[]};
     },
     release() {calls.push({sql:"RELEASE"});}
@@ -46,3 +60,18 @@ test("invalid Practice input rolls back",async()=>{for(const overrides of [{curr
 test("missing active instrument rolls back",async()=>{state.instrument=false;await assert.rejects(run(),{statusCode:400});assert.equal(has("UPDATE practice.contests"),false);rolledBack();});
 test("audit failure rolls back update",async()=>{state.auditFailure=true;await assert.rejects(run(),/audit failed/);assert.equal(has("UPDATE practice.contests"),true);rolledBack();});
 test("legacy caller retains legacy update path",async()=>{await updateContest({adminUserId:"admin-id",publicId:"nifty-test",input:input({entryCredits:5,prizePoolCredits:100})});assert.equal(has("UPDATE demo_dashboard_contests"),true);assert.equal(has("practice.contest_entries"),false);assert.equal(has("UPDATE practice.contests"),false);assert.equal(has("COMMIT"),true);});
+
+
+test("Practice update rejects duplicate contest configuration", async () => {
+    state.configurationDuplicate = true;
+
+    await assert.rejects(run(), {
+        statusCode: 409,
+        message: "Another contest with the same configuration already exists."
+    });
+
+    assert.equal(has("UPDATE practice.contests"), true);
+    assert.equal(has("INSERT INTO admin_audit_logs"), false);
+
+    rolledBack();
+});

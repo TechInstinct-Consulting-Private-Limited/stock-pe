@@ -12,6 +12,16 @@ const client = {
     if (/INSERT INTO (practice\.contests|demo_dashboard_contests)/.test(sql)) {
       inserts++;
       if (failure === 'duplicate' && inserts === 2) throw Object.assign(new Error('duplicate'), {code:'23505'});
+
+      if (failure === "configuration-duplicate" && inserts === 2) {
+    throw Object.assign(
+        new Error("duplicate configuration"),
+        {
+            code: "23505",
+            constraint: "uq_practice_contest_configuration"
+        }
+    );
+}
       return {rowCount:1,rows:[{id:`contest-${inserts}`,public_id:params[0]}]};
     }
     if (sql.includes('admin_audit_logs') && failure === 'audit' && inserts === 2) throw new Error('audit failed');
@@ -47,3 +57,57 @@ test('invalid Practice input rejected before connecting',async()=>{
 test('missing instrument rolls back',async()=>{missing=true;await assert.rejects(run(),{statusCode:400});assert.equal(inserts,0);assert.deepEqual(calls.slice(-2).map(c=>c.sql),['ROLLBACK','RELEASE']);});
 for(const stage of ['duplicate','audit','notification'])test(`second contest ${stage} failure rolls back whole batch`,async()=>{failure=stage;await assert.rejects(run(),stage==='duplicate'?{statusCode:409}:new RegExp(`${stage} failed`));assert.equal(inserts,2);assert.equal(select('COMMIT').length,0);assert.deepEqual(calls.slice(-2).map(c=>c.sql),['ROLLBACK','RELEASE']);});
 test('existing caller retains legacy storage',async()=>{await createBulkScheduledContests({adminUserId:'admin-id',input:input({entryCredits:5,prizePoolCredits:100})});assert.equal(select('INSERT INTO demo_dashboard_contests').length,3);assert.equal(select('INSERT INTO demo_usdt_contests').length,3);assert.equal(select('INSERT INTO practice.contests').length,0);assert.equal(select('COMMIT').length,1);});
+
+
+test("Practice duplicate configuration rolls back the entire batch", async () => {
+    failure = "configuration-duplicate";
+
+    await assert.rejects(run(), {
+        statusCode: 409,
+        message: "A contest with the same configuration already exists for at least one selected date. No contests were created."
+    });
+
+    assert.equal(inserts, 2);
+    assert.equal(select("COMMIT").length, 0);
+
+    assert.deepEqual(
+        calls.slice(-2).map(c => c.sql),
+        ["ROLLBACK", "RELEASE"]
+    );
+});
+
+test("Practice batches generate different public IDs for different fees and prize pools", async () => {
+    const first = await run({
+        entryCredits: "1.000000",
+        prizePoolCredits: "100.000000"
+    });
+
+    const second = await run({
+        entryCredits: "5.000000",
+        prizePoolCredits: "500.000000"
+    });
+
+    const ids = [
+        ...first.created.map(c => c.publicId),
+        ...second.created.map(c => c.publicId)
+    ];
+
+    assert.equal(new Set(ids).size, ids.length);
+});
+
+test("Practice batches generate different public IDs for different player capacities", async () => {
+    const first = await run({
+        playerCapacity: 100
+    });
+
+    const second = await run({
+        playerCapacity: 500
+    });
+
+    const ids = [
+        ...first.created.map(c => c.publicId),
+        ...second.created.map(c => c.publicId)
+    ];
+
+    assert.equal(new Set(ids).size, ids.length);
+});

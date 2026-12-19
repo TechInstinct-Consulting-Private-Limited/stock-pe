@@ -75,6 +75,8 @@ require.cache[controllerPath] = {
         listPractice: handler("practice-list"),
         detailsPractice: handler("practice-details"),
         createPractice: handler("practice-create"),
+        createPracticeBulkSchedule: handler("practice-bulk-schedule"),
+        previewPracticeBulkSchedule: handler("practice-bulk-preview"),
         updatePractice: handler("practice-update"),
         changePracticeStatus: handler("practice-status"),
         settlePractice: handler("practice-settle"),
@@ -117,6 +119,28 @@ test("Practice Admin routes require Admin authentication before disabled-mode ha
         assert.equal(response.status, 503);
         assert.equal((await response.json()).code, "MODE_DISABLED");
         assert.deepEqual(calls, ["admin-auth"]);
+
+        calls.length = 0;
+        const bulkResponse = await fetch(`${baseUrl}/practice/contests/bulk-schedule`, { method: "POST" });
+        assert.equal(bulkResponse.status, 503);
+        assert.equal((await bulkResponse.json()).code, "MODE_DISABLED");
+        assert.deepEqual(calls, ["admin-auth"]);
+
+
+        calls.length = 0;
+
+        const previewResponse = await fetch(
+            `${baseUrl}/practice/contests/bulk-schedule/preview`,
+            { method: "POST" }
+        );
+
+        assert.equal(previewResponse.status, 503);
+        assert.equal(
+            (await previewResponse.json()).code,
+            "MODE_DISABLED"
+        );
+        assert.deepEqual(calls, ["admin-auth"]);
+
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }
@@ -135,6 +159,24 @@ test("enabled Practice route reaches only the Practice controller and legacy rem
         const settlementResponse = await fetch(`${baseUrl}/practice/contests/practice-contest/settle`, { method: "POST" });
         assert.equal(settlementResponse.status, 200);
         assert.deepEqual(calls, ["admin-auth", "practice-settle"]);
+
+        calls.length = 0;
+        const bulkResponse = await fetch(`${baseUrl}/practice/contests/bulk-schedule`, { method: "POST" });
+        assert.equal(bulkResponse.status, 200);
+        assert.deepEqual(calls, ["admin-auth", "practice-bulk-schedule"]);
+
+        calls.length = 0;
+
+        const previewResponse = await fetch(
+            `${baseUrl}/practice/contests/bulk-schedule/preview`,
+            { method: "POST" }
+        );
+
+        assert.equal(previewResponse.status, 200);
+        assert.deepEqual(
+            calls,
+            ["admin-auth", "practice-bulk-preview"]
+        );
 
         calls.length = 0;
         const legacyResponse = await fetch(`${baseUrl}/contests`);

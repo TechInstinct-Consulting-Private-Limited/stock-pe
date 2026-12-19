@@ -41,6 +41,7 @@ router.post("/tutorials/:key/video-upload/complete", requireAdmin(["SUPER_ADMIN"
 router.get("/practice/contests", requireMode("practice"), requireFeature("practiceContests"), controller.listPractice);
 router.get("/practice/contests/:publicId/details", requireMode("practice"), requireFeature("practiceContests"), controller.detailsPractice);
 router.post("/practice/contests", requireMode("practice"), requireFeature("practiceContests"), controller.createPractice);
+router.post("/practice/contests/bulk-schedule", requireMode("practice"), requireFeature("practiceContests"), controller.createPracticeBulkSchedule);
 router.put("/practice/contests/:publicId", requireMode("practice"), requireFeature("practiceContests"), controller.updatePractice);
 router.put("/practice/contests/:publicId/status", requireMode("practice"), requireFeature("practiceContests"), controller.changePracticeStatus);
 router.post("/practice/contests/:publicId/settle", requireMode("practice"), requireFeature("practiceContests"), controller.settlePractice);
@@ -48,6 +49,15 @@ router.get("/contests", controller.list);
 router.get("/contests/:publicId/details", controller.details);
 router.post("/contests", controller.create);
 router.post("/contests/bulk-schedule", controller.createBulkSchedule);
+
+
+router.post(
+    "/practice/contests/bulk-schedule/preview",
+    requireMode("practice"),
+    requireFeature("practiceContests"),
+    controller.previewPracticeBulkSchedule
+);
+
 router.put("/contests/:publicId", controller.update);
 router.put("/contests/:publicId/status", controller.changeStatus);
 router.post("/contests/:publicId/settle", controller.settle);

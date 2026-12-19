@@ -4,6 +4,10 @@ const { autoSettleScheduledContests } = require("./admin-contest.service");
 const { notifyContestLifecycle } = require("./profile-notification.service");
 const { sendDueCampaigns } = require("./admin-notification.service");
 
+const {
+    collectPendingYahooObservations,
+} = require("./market-settlement.service");
+
 const SCHEDULED_TRANSITIONS = [
     { previousStatus: "SOON", nextStatus: "OPEN", dueColumn: "opens_at" },
     { previousStatus: "OPEN", nextStatus: "LIVE", dueColumn: "live_at" },
@@ -19,10 +23,13 @@ function getScheduledTransitions() {
 async function runScheduledContestLifecycle({ practice = false } = {}) {
     if (runs.has(practice)) return runs.get(practice);
     const run = (async () => {
-        const automaticSettlementEnabled = process.env.DEMO_AUTO_SETTLEMENT_ENABLED !== "false";
-        if (automaticSettlementEnabled) {
-            await syncDashboardMarketPrices();
-        }
+    const automaticSettlementEnabled = practice
+        ? process.env.PRACTICE_AUTO_SETTLEMENT_ENABLED === "true"
+        : process.env.DEMO_AUTO_SETTLEMENT_ENABLED !== "false";
+
+    if (automaticSettlementEnabled && !practice) {
+        await syncDashboardMarketPrices();
+    }
         const client = await pool.connect();
         let transitions = [];
         try {
@@ -63,7 +70,28 @@ async function runScheduledContestLifecycle({ practice = false } = {}) {
             client.release();
         }
 
-        const { settlements } = automaticSettlementEnabled ? await autoSettleScheduledContests({ practice }) : { settlements: [] };
+        if (practice && automaticSettlementEnabled) {
+    try {
+        const result =
+            await collectPendingYahooObservations();
+
+        if (result.captured > 0) {
+            console.info(
+                `[YahooSettlement] Checked ${result.checked}, ` +
+                `captured ${result.captured} observations`
+            );
+        }
+    } catch (error) {
+        console.error(
+            "[YahooSettlement] Collection failed:",
+            error.message
+        );
+    }
+}
+
+const { settlements } = automaticSettlementEnabled
+    ? await autoSettleScheduledContests({ practice })
+    : { settlements: [] };
         for (const transition of transitions) {
             try { await notifyContestLifecycle(transition.publicId, transition.status, { practice }); }
             catch (error) { console.error(`[Notifications] Lifecycle notification skipped for ${transition.publicId}:`, error.message); }

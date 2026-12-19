@@ -14,20 +14,54 @@ function isDhanLiveFeedEnabled(env = process.env) {
 }
 
 function parseDhanPacket(payload) {
-  const buffer = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-  if (buffer.length < 8) return null;
-  const responseCode = buffer.readUInt8(0);
-  const securityId = buffer.readInt32LE(4);
+    const buffer = Buffer.isBuffer(payload)
+        ? payload
+        : Buffer.from(payload);
 
-  // Dhan sends little-endian binary packets. Ticker packets include LTP and
-  // exchange time; previous-close packets are used only to calculate change.
-  if (responseCode === RESPONSE_CODES.TICKER && buffer.length >= 12) {
-    return { type: "ticker", securityId, lastPrice: buffer.readFloatLE(8) };
-  }
-  if (responseCode === RESPONSE_CODES.PREVIOUS_CLOSE && buffer.length >= 12) {
-    return { type: "previous-close", securityId, previousClose: buffer.readFloatLE(8) };
-  }
-  return null;
+    if (buffer.length < 8) return null;
+
+    const responseCode = buffer.readUInt8(0);
+    const securityId = buffer.readInt32LE(4);
+
+    if (responseCode === RESPONSE_CODES.TICKER) {
+        if (buffer.length < 16) return null;
+
+        const lastPrice = buffer.readFloatLE(8);
+        const exchangeTimestamp = buffer.readUInt32LE(12);
+        const exchangeTimeMs = exchangeTimestamp * 1000;
+
+        if (
+            !Number.isFinite(lastPrice) ||
+            lastPrice <= 0 ||
+            exchangeTimestamp <= 0 ||
+            exchangeTimeMs > Date.now() + 5000
+        ) {
+            return null;
+        }
+
+        return {
+            type: "ticker",
+            securityId,
+            lastPrice,
+            exchangeTimestamp,
+            exchangeUpdatedAt: new Date(
+                exchangeTimeMs
+            ).toISOString(),
+        };
+    }
+
+    if (
+        responseCode === RESPONSE_CODES.PREVIOUS_CLOSE &&
+        buffer.length >= 12
+    ) {
+        return {
+            type: "previous-close",
+            securityId,
+            previousClose: buffer.readFloatLE(8),
+        };
+    }
+
+    return null;
 }
 
 function startDhanLiveFeed({ subscriptions, onTick, env = process.env, WebSocketImpl = WebSocket } = {}) {

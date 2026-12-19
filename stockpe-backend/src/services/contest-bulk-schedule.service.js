@@ -1,7 +1,10 @@
+const { randomUUID } = require("node:crypto");
 const IST_OFFSET = "+05:30";
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 const CONTEST_TYPES = new Set(["DAY_OPEN", "ONE_HOUR", "MIDDAY", "CLOSING", "NEXT_DAY_CLOSE"]);
+
+
 
 const CONTEST_TEMPLATE_RULES = {
     DAY_OPEN: { label: "Day Open Prediction", targetTime: "09:15", lockTime: "08:59", openMode: "PRIOR_CLOSE" },
@@ -20,9 +23,24 @@ function operationalError(message) {
 
 function asDateOnly(value, fieldName) {
     const text = String(value || "").trim();
-    if (!DATE_PATTERN.test(text) || Number.isNaN(new Date(`${text}T00:00:00${IST_OFFSET}`).getTime())) {
-        throw operationalError(`${fieldName} must be a valid YYYY-MM-DD date`);
+
+    if (!DATE_PATTERN.test(text)) {
+        throw operationalError(
+            `${fieldName} must be a valid YYYY-MM-DD date`
+        );
     }
+
+    const parsedDate = new Date(`${text}T00:00:00Z`);
+
+    if (
+        Number.isNaN(parsedDate.getTime()) ||
+        parsedDate.toISOString().slice(0, 10) !== text
+    ) {
+        throw operationalError(
+            `${fieldName} must be a valid YYYY-MM-DD date`
+        );
+    }
+
     return text;
 }
 
@@ -112,4 +130,32 @@ function makePublicId(instrumentCode, date, sequence, contestType = "CUSTOM") {
     return `${code}-${type}-${date.replace(/-/g, "")}-${String(sequence).padStart(2, "0")}`;
 }
 
-module.exports = { buildTradingSchedule, makePublicId, CONTEST_TEMPLATE_RULES };
+function makePracticePublicId(
+    instrumentCode,
+    date,
+    contestType = "CUSTOM"
+) {
+    const code = String(instrumentCode)
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "")
+        .slice(0, 20) || "contest";
+
+    const type = String(contestType || "CUSTOM")
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "")
+        .slice(0, 13) || "custom";
+
+    const targetDate = asDateOnly(date, "date")
+        .replace(/-/g, "");
+
+    const uniqueId = randomUUID().replace(/-/g, "");
+
+    return `${code}-${type}-${targetDate}-${uniqueId}`;
+}
+
+module.exports = {
+    buildTradingSchedule,
+    makePublicId,
+    makePracticePublicId,
+    CONTEST_TEMPLATE_RULES
+};

@@ -45,13 +45,25 @@ const YAHOO_CHART_BASE_URL =
 
 const YAHOO_CHART_TIMEOUT_MS = 10_000;
 
-function formatLiveDhanQuote({ lastPrice, previousClose, exchangeSegment, securityId }) {
+function formatLiveDhanQuote({
+  lastPrice,
+  previousClose,
+  exchangeSegment,
+  securityId,
+  exchangeUpdatedAt,
+}) {
   const config = INDICES_CONFIG.find((item) =>
     item.dhan
     && item.dhan.exchangeSegment === exchangeSegment
     && Number(item.dhan.securityId) === Number(securityId)
   );
-  if (!config || !Number.isFinite(Number(lastPrice))) return null;
+if (
+  !config ||
+  !Number.isFinite(Number(lastPrice)) ||
+  Number(lastPrice) <= 0
+) {
+  return null;
+}
 
   const previous = Number(previousClose);
   const changeValue = Number.isFinite(previous) ? Number(lastPrice) - previous : 0;
@@ -74,6 +86,7 @@ function formatLiveDhanQuote({ lastPrice, previousClose, exchangeSegment, securi
     currency: "INR",
     provider: "dhan-live",
     tickUpdatedAt: new Date().toISOString(),
+    exchangeUpdatedAt: exchangeUpdatedAt ?? null,
   };
 }
 
@@ -176,6 +189,97 @@ async function fetchYahooChartQuote(symbol) {
     marketState: meta.marketState || "UNKNOWN",
     provider: "yahoo-chart",
   };
+}
+
+async function fetchYahooHistoricalCandles(
+  symbol,
+  { interval = "1m", range = "5d" } = {}
+) {
+  const supportedSymbol = CONTEST_INSTRUMENTS.some(
+    (instrument) => instrument.rawSymbol === symbol
+  );
+
+  if (!supportedSymbol) {
+    throw new Error("Unsupported settlement instrument");
+  }
+
+  if (!["1m", "1d"].includes(interval)) {
+    throw new Error("Unsupported settlement interval");
+  }
+
+  if (range !== "5d") {
+    throw new Error("Unsupported settlement range");
+  }
+
+  const url =
+    `${YAHOO_CHART_BASE_URL}/${encodeURIComponent(symbol)}` +
+    `?interval=${interval}&range=${range}`;
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+    },
+    signal: AbortSignal.timeout(YAHOO_CHART_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const error = new Error(
+      `Yahoo historical request failed (${response.status})`
+    );
+
+    error.status = response.status;
+    throw error;
+  }
+
+  const payload = await response.json();
+  const result = payload?.chart?.result?.[0];
+  const timestamps = result?.timestamp;
+  const quotes = result?.indicators?.quote?.[0];
+
+  if (
+    payload?.chart?.error ||
+    !result ||
+    result.meta?.symbol !== symbol ||
+    !Array.isArray(timestamps) ||
+    !quotes
+  ) {
+    throw new Error(
+      `Invalid Yahoo historical data for ${symbol}`
+    );
+  }
+
+  return timestamps
+    .map((timestamp, index) => {
+      const open = quotes.open?.[index];
+      const high = quotes.high?.[index];
+      const low = quotes.low?.[index];
+      const close = quotes.close?.[index];
+
+      const valid =
+        Number.isInteger(timestamp) &&
+        timestamp > 0 &&
+        timestamp * 1000 <= Date.now() &&
+        [open, high, low, close].every(
+          (value) => Number.isFinite(value) && value > 0
+        ) &&
+        high >= Math.max(open, close) &&
+        low <= Math.min(open, close);
+
+      if (!valid) return null;
+
+      return {
+        symbol,
+        provider: "yahoo-chart",
+        interval,
+        timestamp: new Date(timestamp * 1000).toISOString(),
+        open: open.toFixed(2),
+        high: high.toFixed(2),
+        low: low.toFixed(2),
+        close: close.toFixed(2),
+      };
+    })
+    .filter(Boolean);
 }
 
 function formatQuote(quote, config) {
@@ -329,7 +433,16 @@ async function fetchLiveIndices(forceRefresh = false) {
   }
 
   try {
-    const dhanConfigs = isDhanConfigured() ? INDICES_CONFIG.filter((config) => config.dhan) : [];
+
+    const marketProvider = String(
+      process.env.MARKET_DATA_PROVIDER || "yahoo"
+    ).trim().toLowerCase();
+
+    const dhanConfigs =
+      marketProvider === "dhan" && isDhanConfigured()
+        ? INDICES_CONFIG.filter((config) => config.dhan)
+        : [];
+
     let dhanQuotes = new Map();
     if (dhanConfigs.length) {
       try {
@@ -449,5 +562,6 @@ module.exports = {
   searchContestInstruments,
   getDhanLiveSubscriptions,
   applyDhanLiveTick,
-    getYahooDisplayQuotes,
+  getYahooDisplayQuotes,
+  fetchYahooHistoricalCandles,
 };
