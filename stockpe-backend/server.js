@@ -8,6 +8,10 @@ const marketService = require("./src/services/market.service");
 const { startDhanLiveFeed } = require("./src/services/dhan-live-feed.service");
 const { attachMarketLiveBroadcast } = require("./src/services/market-live-broadcast.service");
 
+const {
+    captureSettlementObservation,
+} = require("./src/services/market-settlement.service");
+
 const PORT = process.env.PORT || 5000;
 const lifecycleIntervalMs = Number(process.env.CONTEST_LIFECYCLE_INTERVAL_MS || 15_000);
 // The legacy scheduler remains unchanged. Practice requires its own explicit
@@ -24,9 +28,26 @@ const marketLiveBroadcast = attachMarketLiveBroadcast(server, {
 });
 const dhanLiveFeed = startDhanLiveFeed({
     subscriptions: marketService.getDhanLiveSubscriptions(),
+
     onTick: (tick) => {
         const quote = marketService.applyDhanLiveTick(tick);
-        if (quote) marketLiveBroadcast.publish(quote);
+
+        if (!quote) return;
+
+        marketLiveBroadcast.publish(quote);
+
+        if (
+            process.env.MARKET_SETTLEMENT_CAPTURE_ENABLED
+            === "true"
+        ) {
+            captureSettlementObservation(quote)
+                .catch((error) => {
+                    console.error(
+                        "[MarketSettlement] Capture failed:",
+                        error.message
+                    );
+                });
+        }
     },
 });
 

@@ -82,7 +82,7 @@ test("Practice Admin controllers select the Practice domain without reading clie
     await controller.detailsPractice({ params: { publicId: "practice-contest" } }, detailResponse, next);
     assert.deepEqual(calls.shift(), ["details", "practice-contest", { practice: true }]);
 
-    const clientInput = { currency: "USDT", mode: "real", title: "Ignored by routing" };
+    const clientInput = { currency: "DEMO_USDT", mode: "real", title: "Ignored by routing" };
     const createResponse = response();
     await controller.createPractice({ admin: { userId: "admin-id" }, body: clientInput }, createResponse, next);
     assert.deepEqual(calls.shift(), ["create", {
@@ -123,21 +123,39 @@ test("Practice Admin controllers select the Practice domain without reading clie
 test("Practice settlement accepts only the bounded settlement payload", async () => {
     const next = (error) => { throw error; };
     const result = response();
+
     await controller.settlePractice({
         admin: { userId: "admin-id" },
         params: { publicId: "practice-contest" },
-        body: { closingValue: "25000.0000", settlementNotes: "Verified local reference" },
+        body: {
+            closingValue: "25000.0000",
+            settlementNotes: "Verified local reference",
+            settlementSource: "NSE",
+            sourceReference: "Verified local market reference",
+            marketValueVerified: true,
+        },
     }, result, next);
+
     assert.deepEqual(calls.shift(), ["settle", {
         adminUserId: "admin-id",
         publicId: "practice-contest",
         closingValue: "25000.0000",
         settlementNotes: "Verified local reference",
+        settlementSource: "NSE",
+        sourceReference: "Verified local market reference",
+        marketValueVerified: true,
         practice: true,
     }]);
 
     await assert.rejects(
-        controller.settlePractice({ admin: { userId: "admin-id" }, params: { publicId: "practice-contest" }, body: { closingValue: "1", mode: "real" } }, response(), next),
+        controller.settlePractice({
+            admin: { userId: "admin-id" },
+            params: { publicId: "practice-contest" },
+            body: {
+                closingValue: "1",
+                mode: "real",
+            },
+        }, response(), next),
         { statusCode: 400 }
     );
 });
