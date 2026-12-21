@@ -163,9 +163,50 @@ function serializeContest(row) {
             closesAt: row.closes_at,
         },
         prizeDistribution: row.prize_distribution || [],
+
+        winnerConfiguration: {
+            policy: row.winner_policy ?? null,
+            minimumParticipants: toNullableNumber(
+                row.minimum_participants
+            ),
+            maxPredictionErrorBps: toNullableNumber(
+                row.max_prediction_error_bps
+            ),
+            maxPaidWinners: toNullableNumber(
+                row.max_paid_winners
+            ),
+        },
+
         settlement: {
             source: row.settlement_source || null,
             value: toNullableNumber(row.settlement_value),
+
+            outcome: row.settlement_outcome ?? null,
+
+            eligiblePlayerCount: toNullableNumber(
+                row.eligible_player_count
+            ),
+
+            paidWinnerCount: toNullableNumber(
+                row.paid_winner_count
+            ),
+
+            distributedPrize:
+                row.distributed_prize_atomic == null
+                    ? null
+                    : formatAtomicUsdt(
+                        row.distributed_prize_atomic
+                    ),
+
+            unallocatedPrize:
+                row.unallocated_prize_atomic == null
+                    ? null
+                    : formatAtomicUsdt(
+                        row.unallocated_prize_atomic
+                    ),
+
+            cancelledAt: row.cancelled_at ?? null,
+            cancelledReason: row.cancelled_reason ?? null,
         },
     };
 }
@@ -209,6 +250,17 @@ const CONTEST_SELECT = `
         contest.live_at,
         contest.closes_at,
         contest.prize_distribution,
+        contest.winner_policy,
+        contest.minimum_participants,
+        contest.max_prediction_error_bps,
+        contest.max_paid_winners,
+        contest.eligible_player_count,
+        contest.paid_winner_count,
+        contest.distributed_prize_atomic::TEXT AS distributed_prize_atomic,
+        contest.unallocated_prize_atomic::TEXT AS unallocated_prize_atomic,
+        contest.settlement_outcome,
+        contest.cancelled_at,
+        contest.cancelled_reason,
         contest.settlement_source,
         contest.settlement_value,
         instrument.code AS instrument_code,

@@ -73,6 +73,34 @@ async function myPracticeContests(userId, status) {
       entryFee: entry.entry_credits,
       reward: entry.reward_credits,
       rank: entry.settlement_rank === null ? null : Number(entry.settlement_rank),
+      predictionError:
+  entry.prediction_error == null
+    ? null
+    : String(entry.prediction_error),
+
+winnerEligible:
+  typeof entry.winner_eligible === "boolean"
+    ? entry.winner_eligible
+    : null,
+
+winnerConfiguration: {
+  policy: entry.winner_policy ?? null,
+
+  minimumParticipants:
+    entry.minimum_participants == null
+      ? null
+      : Number(entry.minimum_participants),
+
+  maxPredictionErrorBps:
+    entry.max_prediction_error_bps == null
+      ? null
+      : Number(entry.max_prediction_error_bps),
+
+  maxPaidWinners:
+    entry.max_paid_winners == null
+      ? null
+      : Number(entry.max_paid_winners),
+},
       joinedAt: entry.joined_at,
       settledAt: entry.settled_at || null,
       schedule: {
@@ -80,10 +108,40 @@ async function myPracticeContests(userId, status) {
         liveAt: entry.live_at,
         closesAt: entry.closes_at,
       },
-      settlement: {
-        value: entry.settlement_value === null ? null : String(entry.settlement_value),
-        source: entry.settlement_source || null,
-      },
+settlement: {
+  value:
+    entry.settlement_value == null
+      ? null
+      : String(entry.settlement_value),
+
+  source: entry.settlement_source || null,
+
+  outcome: entry.settlement_outcome ?? null,
+
+  eligiblePlayerCount:
+    entry.eligible_player_count == null
+      ? null
+      : Number(entry.eligible_player_count),
+
+  paidWinnerCount:
+    entry.paid_winner_count == null
+      ? null
+      : Number(entry.paid_winner_count),
+
+  distributedPrize:
+    entry.distributed_prize_atomic == null
+      ? null
+      : formatAtomicUsdt(entry.distributed_prize_atomic),
+
+  unallocatedPrize:
+    entry.unallocated_prize_atomic == null
+      ? null
+      : formatAtomicUsdt(entry.unallocated_prize_atomic),
+
+  cancelledAt: entry.cancelled_at ?? null,
+
+  cancelledReason: entry.cancelled_reason ?? null,
+},
       currency: "DEMO_USDT",
     })),
   };
@@ -102,7 +160,11 @@ async function contestRecord(publicId, userId, practice = false) {
             entry.id AS entry_id, entry.status AS entry_status,
             entry.prediction_value::text AS prediction_value,
             entry.reward_atomic::text AS reward_atomic,
-            entry.settlement_rank, entry.joined_at, entry.settled_at
+            entry.prediction_error::text AS prediction_error,
+            entry.winner_eligible,
+            entry.settlement_rank,
+            entry.joined_at,
+            entry.settled_at
        FROM practice.contests contest
        LEFT JOIN practice.contest_entries entry ON entry.contest_id=contest.id AND entry.user_id=$2
        WHERE contest.public_id=$1 AND contest.status <> 'DRAFT' LIMIT 1` :
@@ -151,15 +213,58 @@ async function participation(userId, publicId, { practice = false } = {}) {
       joinedAt: contest.joined_at,
       settledAt: contest.settled_at || null,
       rank: contest.settlement_rank === null ? null : Number(contest.settlement_rank),
+      predictionError:
+  practice && contest.prediction_error != null
+    ? String(contest.prediction_error)
+    : null,
+
+winnerEligible:
+  practice && typeof contest.winner_eligible === "boolean"
+    ? contest.winner_eligible
+    : null,
       reward: practice && contest.reward_atomic !== undefined && contest.reward_atomic !== null
         ? formatAtomicUsdt(contest.reward_atomic)
         : "0.000000",
     } : null,
-    settlement: practice ? {
-      value: contest.settlement_value === null ? null : String(contest.settlement_value),
-      source: contest.settlement_source || null,
-      declaredAt: contest.contest_settled_at || null,
-    } : null,
+settlement: practice ? {
+  value:
+    contest.settlement_value == null
+      ? null
+      : String(contest.settlement_value),
+
+  source: contest.settlement_source || null,
+
+  declaredAt: contest.contest_settled_at || null,
+
+  winnerPolicy: contest.winner_policy ?? null,
+
+  outcome: contest.settlement_outcome ?? null,
+
+  eligiblePlayerCount:
+    contest.eligible_player_count == null
+      ? null
+      : Number(contest.eligible_player_count),
+
+  paidWinnerCount:
+    contest.paid_winner_count == null
+      ? null
+      : Number(contest.paid_winner_count),
+
+  distributedPrize:
+    contest.distributed_prize_atomic == null
+      ? null
+      : formatAtomicUsdt(contest.distributed_prize_atomic),
+
+  unallocatedPrize:
+    contest.unallocated_prize_atomic == null
+      ? null
+      : formatAtomicUsdt(contest.unallocated_prize_atomic),
+
+  cancelledAt: contest.cancelled_at ?? null,
+
+  cancelledReason: contest.cancelled_reason ?? null,
+
+} : null,
     eligibility: { canJoin: reason === null, reason },
     capacity: { players, capacity: Number(contest.player_capacity), remaining: Math.max(0, Number(contest.player_capacity) - players) },
     deadline: deadline || null,

@@ -6,7 +6,29 @@ let state;
 const client = {
     async query(sql, params = []) {
         calls.push({sql, params});
-        if (sql.includes("FOR UPDATE")) return {rowCount: state.missing ? 0 : 1, rows: state.missing ? [] : [{id:"contest-id", status:state.status, player_count:state.count, lifecycle_mode:"SCHEDULED", contest_type:"CLOSING", live_at:"2030-01-02T09:00:00Z"}]};
+if (sql.includes("FOR UPDATE")) {
+    return {
+        rowCount: state.missing ? 0 : 1,
+        rows: state.missing ? [] : [{
+            id: "contest-id",
+            status: state.status,
+            player_count: state.count,
+            lifecycle_mode: "SCHEDULED",
+            contest_type: "CLOSING",
+            live_at: "2030-01-02T09:00:00Z",
+
+            winner_policy: "LEGACY_CLOSEST_V1",
+            minimum_participants: null,
+            max_prediction_error_bps: null,
+            max_paid_winners: null,
+            player_capacity: 100,
+            prize_pool_atomic: "100123456",
+            prize_distribution: null,
+
+            ...state.contest
+        }]
+    };
+}
         if (sql.includes("SELECT 1 FROM practice.contest_entries")) return {rowCount:state.entries, rows:state.entries ? [{}] : []};
         if (sql.includes("SELECT id FROM market_instruments")) return {rowCount:state.instrument ? 1 : 0, rows:state.instrument ? [{id:"instrument-id"}] : []};
         if (sql.includes("INSERT INTO admin_audit_logs") && state.auditFailure) throw new Error("audit failed");
@@ -74,4 +96,108 @@ test("Practice update rejects duplicate contest configuration", async () => {
     assert.equal(has("INSERT INTO admin_audit_logs"), false);
 
     rolledBack();
+});
+
+function hybridContest() {
+    return {
+        winner_policy: "ACCURACY_HYBRID_V2",
+        minimum_participants: 2,
+        max_prediction_error_bps: 10,
+        max_paid_winners: 2,
+        player_capacity: 100,
+        prize_pool_atomic: "100123456",
+        prize_distribution: [
+            {
+                label: "1st Place",
+                startRank: 1,
+                endRank: 1,
+                percent: 60
+            },
+            {
+                label: "2nd Place",
+                startRank: 2,
+                endRank: 2,
+                percent: 40
+            }
+        ]
+    };
+}
+
+test("Hybrid update preserves existing winner configuration", async () => {
+    state.contest = hybridContest();
+
+    await run();
+
+    const update = calls.find(
+        c => c.sql.includes("UPDATE practice.contests")
+    );
+
+    assert.deepEqual(
+        update.params.slice(15),
+        ["ACCURACY_HYBRID_V2", 2, 10, 2]
+    );
+
+    assert.equal(has("COMMIT"), true);
+});
+
+test("Hybrid DRAFT allows winner configuration changes", async () => {
+    state.status = "DRAFT";
+    state.contest = hybridContest();
+
+    await run({
+        minimumParticipants: 5,
+        maxPredictionErrorBps: 20
+    });
+
+    const update = calls.find(
+        c => c.sql.includes("UPDATE practice.contests")
+    );
+
+    assert.deepEqual(
+        update.params.slice(15),
+        ["ACCURACY_HYBRID_V2", 5, 20, 2]
+    );
+
+    assert.equal(has("COMMIT"), true);
+});
+
+test("Published hybrid contest rejects winner rule changes", async () => {
+    state.contest = hybridContest();
+
+    for (const overrides of [
+        { minimumParticipants: 5 },
+        { maxPredictionErrorBps: 20 },
+        { prizePoolCredits: "200" },
+        { playerCapacity: 200 },
+        {
+            prizeDistribution: [
+                {
+                    label: "1st Place",
+                    startRank: 1,
+                    endRank: 1,
+                    percent: 70
+                },
+                {
+                    label: "2nd Place",
+                    startRank: 2,
+                    endRank: 2,
+                    percent: 30
+                }
+            ]
+        }
+    ]) {
+        calls.length = 0;
+
+        await assert.rejects(run(overrides), {
+            statusCode: 409,
+            message: "Published contest winner rules cannot be changed"
+        });
+
+        assert.equal(
+            has("UPDATE practice.contests"),
+            false
+        );
+
+        rolledBack();
+    }
 });

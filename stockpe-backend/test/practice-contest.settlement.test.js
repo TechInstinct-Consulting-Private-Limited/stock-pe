@@ -17,9 +17,14 @@ const contest = {
     settlement_policy: 'YAHOO_TARGET_MINUTE_V1',
     prize_pool_atomic: '100000000',
     player_count: entries.length,
+
     lifecycle_mode: 'SCHEDULED',
     closes_at: '2026-12-18T04:30:00Z',
     target_reached: true,
+    winner_policy: 'LEGACY_CLOSEST_V1',
+    minimum_participants: null,
+    max_prediction_error_bps: null,
+    max_paid_winners: null,
     ...options.contest,
 };
 
