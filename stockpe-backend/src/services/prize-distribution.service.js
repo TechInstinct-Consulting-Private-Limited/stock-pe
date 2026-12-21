@@ -129,11 +129,11 @@ function practicePrice(value) {
     if (result <= 0n) throw operationalError('Price must be positive');
     return result;
 }
-function practiceRules(distribution) {
+function practiceRules(distribution, maxRank = 100) {
     const source = distribution == null ? cloneDefaultPrizeDistribution() : distribution;
     if (!Array.isArray(source) || !source.length || source.length > 100) throw operationalError('Invalid Practice prize tiers');
     const rules = source.map(t => {
-        if (!t || typeof t.label !== 'string' || !t.label.trim() || !Number.isInteger(t.startRank) || !Number.isInteger(t.endRank) || t.startRank < 1 || t.endRank < t.startRank || t.endRank > 100 || !['number','string'].includes(typeof t.percent) || !/^\d{1,3}(?:\.\d{1,2})?$/.test(String(t.percent))) throw operationalError('Invalid Practice prize tier');
+        if (!t || typeof t.label !== 'string' || !t.label.trim() || !Number.isInteger(t.startRank) || !Number.isInteger(t.endRank) || t.startRank < 1 || t.endRank < t.startRank || t.endRank > maxRank || !['number','string'].includes(typeof t.percent) || !/^\d{1,3}(?:\.\d{1,2})?$/.test(String(t.percent))) throw operationalError('Invalid Practice prize tier');
         const [w,f=''] = String(t.percent).split('.');
         const bps = BigInt(w)*100n+BigInt(f.padEnd(2,'0'));
         if (bps <= 0n) throw operationalError('Invalid Practice prize percentage');
@@ -183,10 +183,384 @@ function calculatePracticeRankRewards(entries, finalValue, prizePoolAmount, dist
     }
     return entries.map(e=>results.get(e.id));
 }
+
+
+
+
+
+function calculatePracticeHybridRewards(
+    entries,
+    finalValue,
+    prizePoolAmount,
+    distribution,
+    config
+) {
+    const final = practicePrice(finalValue);
+
+    const {
+        minimumParticipants,
+        maxPredictionErrorBps,
+        maxPaidWinners
+    } = config || {};
+
+    if (
+        !Number.isSafeInteger(minimumParticipants) ||
+        minimumParticipants < 2 ||
+        !Number.isSafeInteger(maxPredictionErrorBps) ||
+        maxPredictionErrorBps < 1 ||
+        maxPredictionErrorBps > 10000 ||
+        !Number.isSafeInteger(maxPaidWinners) ||
+        maxPaidWinners < 2
+    ) {
+        throw operationalError(
+            'Invalid Practice winner configuration'
+        );
+    }
+
+    if (entries.length < minimumParticipants) {
+        throw operationalError(
+            'Minimum participation requirement not satisfied'
+        );
+    }
+
+    if (
+        !(
+            typeof prizePoolAmount === 'bigint' ||
+            (
+                typeof prizePoolAmount === 'string' &&
+                /^\d+$/.test(prizePoolAmount)
+            ) ||
+            Number.isSafeInteger(prizePoolAmount)
+        )
+    ) {
+        throw operationalError('Invalid atomic prize pool');
+    }
+
+    const pool = BigInt(prizePoolAmount);
+
+    if (pool <= 0n || pool > 9223372036854775807n) {
+        throw operationalError('Invalid atomic prize pool');
+    }
+
+    const rules = practiceRules(
+        distribution,
+        maxPaidWinners
+    );
+
+    if (rules[rules.length - 1].endRank !== maxPaidWinners) {
+        throw operationalError(
+            'Prize distribution must cover all configured paid ranks'
+        );
+    }
+
+    const ids = new Set();
+    const results = new Map();
+
+    const ranked = entries.map(entry => {
+        if (
+            typeof entry.id !== 'string' ||
+            !entry.id ||
+            ids.has(entry.id)
+        ) {
+            throw operationalError(
+                'Invalid or duplicate entry ID'
+            );
+        }
+
+        ids.add(entry.id);
+
+        const delta =
+            practicePrice(entry.prediction_value) - final;
+
+        const distance = delta < 0n ? -delta : delta;
+
+        const time = new Date(entry.joined_at).getTime();
+
+        if (
+            entry.joined_at == null ||
+            !Number.isFinite(time)
+        ) {
+            throw operationalError('Invalid entry timestamp');
+        }
+
+        // Exact percentage comparison without floating point.
+        const eligible =
+            distance * 10000n <=
+            final * BigInt(maxPredictionErrorBps);
+
+        const predictionError =
+            `${distance / 10000n}.` +
+            String(distance % 10000n).padStart(4, '0');
+
+        results.set(entry.id, {
+            entry,
+            rank: null,
+            reward: 0n,
+            isWinner: false,
+            eligible,
+            predictionError
+        });
+
+        return {
+            entry,
+            distance,
+            time,
+            eligible
+        };
+    })
+    .filter(item => item.eligible)
+    .sort((a, b) =>
+        a.distance < b.distance ? -1 :
+        a.distance > b.distance ? 1 :
+        a.time - b.time ||
+        (
+            a.entry.id < b.entry.id ? -1 :
+            a.entry.id > b.entry.id ? 1 : 0
+        )
+    );
+
+    const eligibleCount = ranked.length;
+
+    function buildResult() {
+        const rewards = entries.map(
+            entry => results.get(entry.id)
+        );
+
+        const distributedPrize = rewards.reduce(
+            (sum, item) => sum + item.reward,
+            0n
+        );
+
+        const paidWinnerCount = rewards.filter(
+            item => item.isWinner
+        ).length;
+
+        return {
+            rewards,
+            eligibleCount,
+            paidWinnerCount,
+            distributedPrize,
+            unallocatedPrize: pool - distributedPrize,
+            settlementOutcome: eligibleCount === 0
+                ? 'NO_ELIGIBLE_WINNERS'
+                : 'WINNERS_FOUND'
+        };
+    }
+
+    // No eligible predictions.
+    if (eligibleCount === 0) {
+        return buildResult();
+    }
+
+    // Exact rational rank weights.
+    const denominator = rules.reduce(
+        (value, tier) =>
+            value * BigInt(
+                tier.endRank - tier.startRank + 1
+            ),
+        1n
+    );
+
+    function rankWeight(rank) {
+        const tier = rules.find(
+            item =>
+                rank >= item.startRank &&
+                rank <= item.endRank
+        );
+
+        if (!tier) return 0n;
+
+        return (
+            tier.bps * denominator /
+            BigInt(tier.endRank - tier.startRank + 1)
+        );
+    }
+
+    // Single eligible winner: predefined Rank 1 reward.
+    if (eligibleCount === 1) {
+        const item = results.get(ranked[0].entry.id);
+
+        const reward =
+            pool * rankWeight(1) /
+            (10000n * denominator);
+
+        if (reward <= 0n) {
+            throw operationalError(
+                'Rank 1 reward is below atomic precision'
+            );
+        }
+
+        item.rank = 1;
+        item.reward = reward;
+        item.isWinner = true;
+
+        return buildResult();
+    }
+
+    // Multiple eligible players: group equal errors.
+    const groups = [];
+
+    for (let i = 0; i < ranked.length;) {
+        const start = i;
+
+        while (
+            i < ranked.length &&
+            ranked[i].distance === ranked[start].distance
+        ) {
+            i++;
+        }
+
+        let weight = 0n;
+
+        for (
+            let position = start;
+            position < Math.min(i, maxPaidWinners);
+            position++
+        ) {
+            weight += rankWeight(position + 1);
+        }
+
+        groups.push({
+            start,
+            end: i,
+            weight,
+            amount: 0n,
+            remainder: 0n
+        });
+    }
+
+    const totalWeight = groups.reduce(
+        (sum, group) => sum + group.weight,
+        0n
+    );
+
+    if (totalWeight <= 0n) {
+        throw operationalError('Invalid total prize weight');
+    }
+
+    // Redistribute full pool proportionally.
+    for (const group of groups) {
+        const numerator = pool * group.weight;
+
+        group.amount = numerator / totalWeight;
+        group.remainder = numerator % totalWeight;
+    }
+
+    let remaining = pool - groups.reduce(
+        (sum, group) => sum + group.amount,
+        0n
+    );
+
+    // Largest remainder allocation.
+    const roundingOrder = groups
+        .filter(group => group.weight > 0n)
+        .sort((a, b) =>
+            a.remainder > b.remainder ? -1 :
+            a.remainder < b.remainder ? 1 :
+            a.start - b.start
+        );
+
+    for (const group of roundingOrder) {
+        if (remaining === 0n) break;
+
+        group.amount++;
+        remaining--;
+    }
+
+    if (remaining !== 0n) {
+        throw operationalError(
+            'Prize rounding allocation is inconsistent'
+        );
+    }
+
+    // Split tied rank rewards.
+    for (const group of groups) {
+        const shares = splitAmount(
+            group.amount,
+            group.end - group.start
+        );
+
+        for (
+            let i = group.start;
+            i < group.end;
+            i++
+        ) {
+            const item = results.get(
+                ranked[i].entry.id
+            );
+
+            const reward = shares[i - group.start];
+
+            item.rank = group.start + 1;
+            item.reward = reward;
+            item.isWinner = reward > 0n;
+        }
+    }
+
+    const result = buildResult();
+
+    if (result.distributedPrize !== pool) {
+        throw operationalError(
+            'Full prize allocation is inconsistent'
+        );
+    }
+
+    return result;
+}
+
+module.exports.calculatePracticeHybridRewards =
+    calculatePracticeHybridRewards;
+
+
+
+
+
+
 module.exports.calculatePracticeRankRewards=calculatePracticeRankRewards;
 
 // Persist only JSON-safe validated fields, never internal BigInt weights.
-module.exports.normalizePracticePrizeDistribution = (distribution) => practiceRules(distribution).map(({label,startRank,endRank,bps}) => ({label:label.trim(),startRank,endRank,percent:Number(bps)/100}));
+module.exports.normalizePracticePrizeDistribution = (
+    distribution,
+    maxPaidWinners = null
+) => {
+    const hybrid = maxPaidWinners !== null;
+
+    if (
+        hybrid &&
+        (
+            !Number.isSafeInteger(maxPaidWinners) ||
+            maxPaidWinners < 2 ||
+            maxPaidWinners > 2147483647
+        )
+    ) {
+        throw operationalError(
+            'Invalid maximum paid winner ranks'
+        );
+    }
+
+    const rules = practiceRules(
+        distribution,
+        hybrid ? maxPaidWinners : 100
+    );
+
+    if (
+        hybrid &&
+        rules[rules.length - 1].endRank !== maxPaidWinners
+    ) {
+        throw operationalError(
+            'Prize distribution must cover all configured paid ranks'
+        );
+    }
+
+    return rules.map(
+        ({ label, startRank, endRank, bps }) => ({
+            label: label.trim(),
+            startRank,
+            endRank,
+            percent: Number(bps) / 100
+        })
+    );
+};
 module.exports.normalizePracticeSettlementValue = (value) => {
     const atomic = practicePrice(value);
     return `${atomic / 10000n}.${String(atomic % 10000n).padStart(4, '0')}`;

@@ -25,6 +25,12 @@ function fixture(o = {}) {
         contest_type: 'ONE_HOUR',
         settlement_policy: 'YAHOO_TARGET_MINUTE_V1',
         closes_at: new Date('2026-12-18T04:30:00Z'),
+
+        winner_policy: 'LEGACY_CLOSEST_V1',
+        minimum_participants: null,
+        max_prediction_error_bps: null,
+        max_paid_winners: null,
+
         ...o.contest
     };
 
@@ -35,6 +41,23 @@ function fixture(o = {}) {
 
         async query(sql, args) {
             calls.push([sql, args]);
+
+            if (
+                sql.includes('FROM practice.contests') &&
+                sql.includes('player_count < minimum_participants') &&
+                sql.includes('FOR UPDATE')
+            ) {
+                const insufficient =
+                    contest.status === 'OPEN' &&
+                    contest.lifecycle_mode === 'SCHEDULED' &&
+                    contest.winner_policy === 'ACCURACY_HYBRID_V2' &&
+                    contest.player_count < contest.minimum_participants;
+
+                return {
+                    rowCount: insufficient ? 1 : 0,
+                    rows: insufficient ? [contest] : []
+                };
+            }
 
             if (
                 sql.includes('FOR UPDATE') &&

@@ -1,6 +1,10 @@
 const pool = require("../config/database");
 const { syncDashboardMarketPrices } = require("./market-snapshot.service");
-const { autoSettleScheduledContests } = require("./admin-contest.service");
+const {
+    autoSettleScheduledContests,
+    hasInsufficientPracticeParticipants,
+    refundLockedPracticeContestEntries
+} = require("./admin-contest.service");
 const { notifyContestLifecycle } = require("./profile-notification.service");
 const { sendDueCampaigns } = require("./admin-notification.service");
 
@@ -15,6 +19,81 @@ const SCHEDULED_TRANSITIONS = [
 ];
 
 const runs = new Map();
+
+
+
+async function cancelInsufficientPracticeContests(client) {
+    const result = await client.query(
+        `SELECT id, public_id, status,
+                player_count, winner_policy,
+                minimum_participants
+         FROM practice.contests
+         WHERE lifecycle_mode = 'SCHEDULED'
+           AND status = 'OPEN'
+           AND live_at <= NOW()
+           AND winner_policy = 'ACCURACY_HYBRID_V2'
+           AND player_count < minimum_participants
+         ORDER BY id
+         FOR UPDATE`
+    );
+
+    const cancellations = [];
+
+    for (const contest of result.rows) {
+        if (!hasInsufficientPracticeParticipants(contest)) {
+            continue;
+        }
+
+        const reason = 'INSUFFICIENT_PARTICIPANTS';
+
+        await refundLockedPracticeContestEntries({
+            client,
+            contest,
+            publicId: contest.public_id,
+            reason
+        });
+
+        const updated = await client.query(
+            `UPDATE practice.contests
+             SET status = 'CANCELLED',
+                 cancelled_at = NOW(),
+                 cancelled_reason = $2,
+                 settlement_outcome = $2,
+                 updated_at = NOW()
+             WHERE id = $1
+               AND status = 'OPEN'
+             RETURNING id`,
+            [contest.id, reason]
+        );
+
+        if (updated.rowCount !== 1) {
+            throw new Error(
+                'Practice contest already changed'
+            );
+        }
+
+        await client.query(
+            `INSERT INTO practice.contest_lifecycle_events
+             (contest_id, previous_status, next_status,
+              trigger_source, reason)
+             VALUES (
+                 $1, 'OPEN', 'CANCELLED',
+                 'SCHEDULER', $2
+             )`,
+            [contest.id, reason]
+        );
+
+        cancellations.push({
+            publicId: contest.public_id,
+            previousStatus: 'OPEN',
+            status: 'CANCELLED',
+            reason
+        });
+    }
+
+    return cancellations;
+}
+
 
 function getScheduledTransitions() {
     return SCHEDULED_TRANSITIONS.map((transition) => ({ ...transition }));
@@ -36,14 +115,35 @@ async function runScheduledContestLifecycle({ practice = false } = {}) {
             await client.query("BEGIN");
 
             // Ordered transitions let a delayed worker catch up safely.
-            for (const transition of SCHEDULED_TRANSITIONS) {
-                const result = await client.query(
+                for (const transition of SCHEDULED_TRANSITIONS) {
+
+                    if (
+                        practice &&
+                        transition.previousStatus === 'OPEN' &&
+                        transition.nextStatus === 'LIVE'
+                    ) {
+                        const cancellations =
+                            await cancelInsufficientPracticeContests(client);
+
+                        transitions.push(...cancellations);
+                    }
+
+                    const result = await client.query(
                     `UPDATE ${practice ? "practice.contests" : "demo_dashboard_contests"}
                      SET status = $2, updated_at = NOW()
                      WHERE lifecycle_mode = 'SCHEDULED'
                        AND status = $1
-                       AND ${transition.dueColumn} <= NOW()
-                     RETURNING id, public_id`,
+                        AND ${transition.dueColumn} <= NOW()
+                        ${practice && transition.nextStatus === 'LIVE'
+                            ? `AND (
+                                winner_policy = 'LEGACY_CLOSEST_V1'
+                                OR (
+                                    winner_policy = 'ACCURACY_HYBRID_V2'
+                                    AND player_count >= minimum_participants
+                                )
+                            )`
+                            : ''}
+                        RETURNING id, public_id`,
                     [transition.previousStatus, transition.nextStatus]
                 );
 
