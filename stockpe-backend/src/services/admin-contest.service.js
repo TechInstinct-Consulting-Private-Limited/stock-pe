@@ -526,11 +526,15 @@ async function createBulkScheduledContests({ adminUserId, input, practice = fals
     try {
         schedule = buildTradingSchedule({
             startDate: input.startDate,
+            endDate: practice ? input.endDate : undefined,
             tradingDays: input.tradingDays,
             contestType: input.contestType,
             opensTime: input.opensTime || "09:15",
             liveTime: input.liveTime || "15:15",
             closesTime: input.closesTime || "15:35",
+            allowStartedEntries: practice
+                ? input.allowStartedEntries ?? false
+                : false,
             excludedDates,
         });
     } catch (error) {
@@ -563,6 +567,12 @@ const prizeDistribution = practice
 
         const created = [];
         for (const [index, slot] of schedule.items.entries()) {
+            if (practice && slot.liveAt.getTime() <= Date.now()) {
+                    throw operationalError(
+                        409,
+                        "Contest lock time has already passed. Refresh the schedule preview and try again."
+                    );
+                }
                     // Practice contest identity is independent of batch sequence.
                     // Business-level duplicate protection is enforced separately.
                     const publicId = practice
@@ -664,8 +674,20 @@ const prizeDistribution = practice
             await notifyContestCreated(client, { publicId, title, opensAt: slot.opensAt, practice });
             created.push({ publicId, date: slot.date, opensAt: slot.opensAt, liveAt: slot.liveAt, closesAt: slot.closesAt });
         }
-        await client.query("COMMIT");
-        return { created, skipped: schedule.skipped };
+            if (
+                practice &&
+                schedule.items.some(
+                    slot => slot.liveAt.getTime() <= Date.now()
+                )
+            ) {
+                throw operationalError(
+                    409,
+                    "A contest lock time passed during bulk creation. No contests were created. Refresh the schedule and try again."
+                );
+            }
+
+            await client.query("COMMIT");
+            return { created, skipped: schedule.skipped };
     } catch (error) {
         await client.query("ROLLBACK");
 

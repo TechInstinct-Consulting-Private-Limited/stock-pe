@@ -138,3 +138,142 @@ test("Practice public ID generation preserves uniqueness across batches", () => 
 
     assert.equal(ids.size, 1000);
 });
+
+
+test("fixed calendar range never extends beyond endDate", () => {
+    const result = buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2027-01-22",
+        contestType: "CLOSING",
+        excludedDates: ["2026-12-25"],
+        now: new Date("2026-12-22T09:30:00Z")
+    });
+
+    assert.equal(result.items.length, 22);
+    assert.equal(result.items[0].date, "2026-12-23");
+    assert.equal(result.items.at(-1).date, "2027-01-22");
+
+    assert.ok(
+        result.items.every(
+            item => item.date <= "2027-01-22"
+        )
+    );
+
+    assert.equal(
+        result.skipped.filter(
+            item => item.reason === "WEEKEND"
+        ).length,
+        8
+    );
+
+    assert.equal(
+        result.skipped.filter(
+            item => item.reason === "EXCLUDED_DATE"
+        ).length,
+        1
+    );
+});
+
+test("calendar range rejects more than 31 days", () => {
+    assert.throws(() => buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2027-01-23",
+        contestType: "CLOSING"
+    }), /Calendar range/);
+});
+
+test("calendar range rejects reversed dates", () => {
+    assert.throws(() => buildTradingSchedule({
+        startDate: "2027-01-22",
+        endDate: "2026-12-23",
+        contestType: "CLOSING"
+    }), /Calendar range/);
+});
+
+test("calendar range rejects conflicting scheduling modes", () => {
+    assert.throws(() => buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2027-01-22",
+        tradingDays: 22,
+        contestType: "CLOSING"
+    }), /either endDate or tradingDays/);
+});
+
+test("calendar range skips already opened contests by default", () => {
+    const result = buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2026-12-23",
+        contestType: "CLOSING",
+        now: new Date("2026-12-22T11:00:00Z")
+    });
+
+    assert.equal(result.items.length, 0);
+    assert.equal(result.skipped[0].reason, "PAST_OPEN_TIME");
+});
+
+test("catch-up includes opened contests before lock time", () => {
+    const result = buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2026-12-23",
+        contestType: "CLOSING",
+        allowStartedEntries: true,
+        now: new Date("2026-12-22T11:00:00Z")
+    });
+
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].date, "2026-12-23");
+});
+
+test("catch-up skips contests at or after lock time", () => {
+    for (const now of [
+        "2026-12-23T09:29:00Z",
+        "2026-12-23T09:30:00Z"
+    ]) {
+        const result = buildTradingSchedule({
+            startDate: "2026-12-23",
+            endDate: "2026-12-23",
+            contestType: "CLOSING",
+            allowStartedEntries: true,
+            now: new Date(now)
+        });
+
+        assert.equal(result.items.length, 0);
+        assert.equal(
+            result.skipped[0].reason,
+            "PAST_LOCK_TIME"
+        );
+    }
+});
+
+test("catch-up skips next-day contests with elapsed prior-day lock", () => {
+    const result = buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2026-12-24",
+        contestType: "NEXT_DAY_CLOSE",
+        allowStartedEntries: true,
+        now: new Date("2026-12-22T09:30:00Z")
+    });
+
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].date, "2026-12-24");
+    assert.equal(result.skipped[0].date, "2026-12-23");
+    assert.equal(result.skipped[0].reason, "PAST_LOCK_TIME");
+});
+
+test("catch-up rejects invalid boolean values", () => {
+    assert.throws(() => buildTradingSchedule({
+        startDate: "2026-12-23",
+        endDate: "2027-01-22",
+        contestType: "CLOSING",
+        allowStartedEntries: "true"
+    }), /must be a boolean/);
+});
+
+test("catch-up requires a fixed calendar range", () => {
+    assert.throws(() => buildTradingSchedule({
+        startDate: "2026-12-23",
+        tradingDays: 1,
+        contestType: "CLOSING",
+        allowStartedEntries: true
+    }), /requires a fixed calendar range/);
+});
