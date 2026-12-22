@@ -461,3 +461,83 @@ assert.ok(
         f.calls.some(x => x[0] === 'COMMIT')
     );
 });
+
+
+test('scheduler cancels insufficient hybrid contest with explicit SQL parameter types', async () => {
+    const f = fixture({
+        status: 'OPEN',
+        contest: {
+            winner_policy: 'ACCURACY_HYBRID_V2',
+            minimum_participants: 2,
+            max_prediction_error_bps: 10,
+            max_paid_winners: 3
+        }
+    });
+
+    const old = process.env.PRACTICE_AUTO_SETTLEMENT_ENABLED;
+
+    process.env.PRACTICE_AUTO_SETTLEMENT_ENABLED = 'false';
+
+    try {
+        await f.s.runScheduledContestLifecycle({
+            practice: true
+        });
+
+        const cancellationQuery = f.calls.find(
+            x =>
+                x[0].includes('UPDATE practice.contests') &&
+                x[0].includes("status = 'CANCELLED'") &&
+                x[0].includes('settlement_outcome')
+        );
+
+        assert.ok(
+            cancellationQuery,
+            'Expected insufficient participant cancellation query'
+        );
+
+        assert.match(
+            cancellationQuery[0],
+            /cancelled_reason\s*=\s*\$2::text/
+        );
+
+        assert.match(
+            cancellationQuery[0],
+            /settlement_outcome\s*=\s*\(\$2::text\)::varchar/
+        );
+
+        assert.deepEqual(
+            cancellationQuery[1],
+            ['c1', 'INSUFFICIENT_PARTICIPANTS']
+        );
+
+        assert.equal(
+            f.calls.filter(x => x[0] === 'refund').length,
+            1
+        );
+
+        assert.ok(
+            f.calls.some(
+                x =>
+                    x[0].includes(
+                        'INSERT INTO practice.contest_lifecycle_events'
+                    ) &&
+                    /'OPEN'\s*,\s*'CANCELLED'/.test(x[0])
+            )
+        );
+
+        assert.ok(
+            f.calls.some(x => x[0] === 'COMMIT')
+        );
+
+        assert.ok(
+            !f.calls.some(x => x[0] === 'ROLLBACK')
+        );
+
+    } finally {
+        if (old === undefined) {
+            delete process.env.PRACTICE_AUTO_SETTLEMENT_ENABLED;
+        } else {
+            process.env.PRACTICE_AUTO_SETTLEMENT_ENABLED = old;
+        }
+    }
+});
