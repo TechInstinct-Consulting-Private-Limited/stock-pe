@@ -111,3 +111,69 @@ test("Practice batches generate different public IDs for different player capaci
 
     assert.equal(new Set(ids).size, ids.length);
 });
+
+
+test("Practice bulk creation respects fixed calendar range", async () => {
+    const result = await run({
+        startDate: "2099-01-02",
+        endDate: "2099-01-10",
+        tradingDays: undefined,
+        contestType: "CLOSING"
+    });
+
+    assert.ok(result.created.length > 0);
+
+    assert.ok(
+        result.created.every(
+            contest =>
+                contest.date >= "2099-01-02" &&
+                contest.date <= "2099-01-10"
+        )
+    );
+
+    assert.equal(
+        select("INSERT INTO practice.contests").length,
+        result.created.length
+    );
+
+    assert.equal(select("COMMIT").length, 1);
+});
+
+test("Practice bulk rejects conflicting calendar parameters", async () => {
+    await assert.rejects(
+        run({
+            endDate: "2099-01-10",
+            tradingDays: 3
+        }),
+        { statusCode: 400 }
+    );
+
+    assert.equal(calls.length, 0);
+});
+
+test("Practice bulk rolls back when lock passes during creation", async () => {
+    const originalNow = Date.now;
+
+    Date.now = () => inserts > 0
+        ? Date.parse("2100-01-01T00:00:00Z")
+        : originalNow();
+
+    try {
+        await assert.rejects(
+            run({
+                tradingDays: 1
+            }),
+            { statusCode: 409 }
+        );
+
+        assert.equal(inserts, 1);
+        assert.equal(select("COMMIT").length, 0);
+
+        assert.deepEqual(
+            calls.slice(-2).map(c => c.sql),
+            ["ROLLBACK", "RELEASE"]
+        );
+    } finally {
+        Date.now = originalNow;
+    }
+});

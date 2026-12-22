@@ -44,11 +44,13 @@ const previewPracticeBulkSchedule = respond(async (req) => {
 
     const schedule = buildTradingSchedule({
         startDate: input.startDate,
+        endDate: input.endDate,
         tradingDays: input.tradingDays,
         contestType: input.contestType,
         opensTime: input.opensTime || "09:15",
         liveTime: input.liveTime || "15:15",
         closesTime: input.closesTime || "15:35",
+        allowStartedEntries: input.allowStartedEntries ?? false,
         excludedDates
     });
 
