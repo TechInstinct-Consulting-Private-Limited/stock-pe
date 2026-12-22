@@ -57,8 +57,8 @@ async function cancelInsufficientPracticeContests(client) {
             `UPDATE practice.contests
              SET status = 'CANCELLED',
                  cancelled_at = NOW(),
-                 cancelled_reason = $2,
-                 settlement_outcome = $2,
+                cancelled_reason = $2::text,
+                settlement_outcome = ($2::text)::varchar,
                  updated_at = NOW()
              WHERE id = $1
                AND status = 'OPEN'
