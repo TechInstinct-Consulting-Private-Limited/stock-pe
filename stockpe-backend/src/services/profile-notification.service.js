@@ -55,15 +55,109 @@ async function createForVerifiedUsers(client, payload) {
 }
 
 async function notifyContestCreated(client, contest) {
+    // Practice contests are discoverable through the contest feed.
+    // Do not broadcast individual contest creation notifications.
+    if (contest.practice === true) {
+        return [];
+    }
+
     return createForVerifiedUsers(client, {
-        type: "CONTEST_CREATED", title: "New contest scheduled",
-        message: `${contest.title} opens at ${new Date(contest.opensAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}.`,
-        metadata: { publicId: contest.publicId, event: "CONTEST_CREATED" }, priority: "NORMAL", deepLink: `/events/${contest.publicId}`,
-        idempotencyKey: `${contest.practice ? "practice-contest" : "contest"}:${contest.publicId}:created`,
+        type: "CONTEST_CREATED",
+        title: "New contest scheduled",
+        message: `${contest.title} opens at ${new Date(contest.opensAt).toLocaleString("en-IN", {
+            timeZone: "Asia/Kolkata",
+            dateStyle: "medium",
+            timeStyle: "short"
+        })}.`,
+        metadata: {
+            publicId: contest.publicId,
+            event: "CONTEST_CREATED"
+        },
+        priority: "NORMAL",
+        deepLink: `/events/${contest.publicId}`,
+        idempotencyKey: `contest:${contest.publicId}:created`,
     });
 }
 
+async function notifyPracticeContestLive(publicId) {
+    const client = await pool.connect();
+
+    try {
+        await client.query("BEGIN");
+
+        const contest = await client.query(
+            `SELECT id, title
+             FROM practice.contests
+             WHERE public_id = $1
+               AND status = 'LIVE'
+             FOR SHARE`,
+            [publicId]
+        );
+
+        if (!contest.rowCount) {
+            await client.query("COMMIT");
+            return [];
+        }
+
+        const participants = await client.query(
+            `SELECT DISTINCT user_id
+             FROM practice.contest_entries
+             WHERE contest_id = $1
+               AND status = 'ACTIVE'
+             ORDER BY user_id`,
+            [contest.rows[0].id]
+        );
+
+        const ids = [];
+
+        for (const participant of participants.rows) {
+            const notificationId = await createNotification(
+                client,
+                {
+                    userId: participant.user_id,
+                    type: "CONTEST_LIVE",
+                    title: "Predictions are closed",
+                    message: `${contest.rows[0].title} is now live.`,
+                    metadata: {
+                        publicId,
+                        event: "CONTEST_LIVE"
+                    },
+                    priority: "NORMAL",
+                    deepLink: `/events/${publicId}`,
+                    idempotencyKey:
+                        `practice-contest:${publicId}:live`
+                }
+            );
+
+            if (notificationId) {
+                ids.push(notificationId);
+            }
+        }
+
+        await client.query("COMMIT");
+
+        return ids;
+
+    } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+
+    } finally {
+        client.release();
+    }
+}
+
 async function notifyContestLifecycle(publicId, status, { practice = false } = {}) {
+    // Practice notifications are participant-specific.
+    // Results and refunds are handled by their existing
+    // transactional notification flows.
+    if (practice === true) {
+        if (status === "LIVE") {
+            return notifyPracticeContestLive(publicId);
+        }
+
+        return [];
+    }
     const definitions = {
         OPEN: { title: "Contest is open", message: "is now accepting predictions.", priority: "HIGH" },
         LIVE: { title: "Predictions are closed", message: "is now live.", priority: "NORMAL" },
