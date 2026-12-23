@@ -346,7 +346,7 @@ async function listContests({ status = "ALL", practice = false }) {
                 contest.distributed_prize_atomic::text,
                 contest.unallocated_prize_atomic::text,
                 contest.settlement_outcome,
-                (SELECT COUNT(*)::INTEGER FROM practice.contest_entries entry WHERE entry.contest_id=contest.id) AS player_count, contest.opens_at,
+                (SELECT COUNT(*)::INTEGER FROM practice.contest_entries entry WHERE entry.contest_id=contest.id) AS player_count, contest.created_at, contest.opens_at,
                 contest.live_at, contest.closes_at, contest.lifecycle_mode, contest.contest_type, contest.settlement_source, contest.cancelled_at, contest.cancelled_reason,
                 contest.settled_at, contest.settlement_value, instrument.code AS instrument_code, instrument.display_name AS instrument_name
          FROM practice.contests contest
@@ -364,7 +364,10 @@ async function listContests({ status = "ALL", practice = false }) {
          ORDER BY contest.opens_at DESC`,
         values
     );
-    return practice ? result.rows.map(formatPracticeContestRow) : result.rows;
+    return practice ? result.rows.map((row) => ({
+        ...formatPracticeContestRow(row),
+        created_at: row.created_at,
+    })) : result.rows;
 }
 
 async function createContest({ adminUserId, input, practice = false }) {
