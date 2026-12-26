@@ -9,6 +9,8 @@ const { myPracticeContests, practiceTransactions, practiceWallet, participation,
 // This route family is deliberately selected by its path, never by a client
 // supplied mode or currency. It is the token-authenticated Mobile counterpart
 // to the Website BFF Practice API and reuses the same domain services.
+const { listPracticeContestBoard, PUBLIC_ID } = require("../services/practice/contest-board.service");
+
 const PRACTICE_DOMAIN = Object.freeze({ practice: true });
 
 const joinLimiter = rateLimit({
@@ -41,4 +43,14 @@ async function join(req, res, next) {
     } catch (error) { return next(error); }
 }
 
-module.exports = { list, details, wallet, transactions, mine, status, join, joinLimiter };
+async function board(req, res, next) {
+    res.set("Cache-Control", "no-store");
+    try {
+        if (!PUBLIC_ID.test(req.params.publicId)) throw new WebError(400, "VALIDATION_ERROR", "Invalid contest identifier.");
+        const result = await listPracticeContestBoard(req.params.publicId, req.auth.sub);
+        if (!result) throw new WebError(404, "CONTEST_NOT_FOUND", "Practice contest was not found.");
+        return sendSuccess(res, result);
+    } catch (error) { return next(error); }
+}
+
+module.exports = { list, details, wallet, transactions, mine, status, join, joinLimiter, board };

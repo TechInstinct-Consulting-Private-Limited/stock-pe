@@ -16,6 +16,7 @@ router.get("/wallet", controller.wallet);
 router.get("/wallet/transactions", controller.transactions);
 router.get("/mine", controller.mine);
 router.get("/:publicId/participation", controller.status);
+router.get("/:publicId/board", controller.board);
 router.post("/:publicId/join", controller.joinLimiter, controller.join);
 router.get("/:publicId", controller.details);
 
