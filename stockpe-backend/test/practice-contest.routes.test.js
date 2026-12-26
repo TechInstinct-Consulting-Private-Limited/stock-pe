@@ -27,7 +27,7 @@ require.cache[controllerPath] = {
     id: controllerPath, filename: controllerPath, loaded: true,
     exports: {
         list: handler("practice-list"), details: handler("practice-details"), wallet: handler("practice-wallet"),
-        transactions: handler("practice-transactions"), mine: handler("practice-mine"), status: handler("practice-status"),
+        transactions: handler("practice-transactions"), mine: handler("practice-mine"), status: handler("practice-status"), board: handler("practice-board"),
         join: handler("practice-join"), joinLimiter: (req, res, next) => { calls.push("join-limit"); next(); },
     },
 };
@@ -78,6 +78,12 @@ test("Mobile Practice endpoints are isolated from legacy Demo routes", async () 
         const join = await fetch(`${baseUrl}/practice-contest/join`, { method: "POST" });
         assert.equal(join.status, 200);
         assert.deepEqual(calls, ["mobile-auth", "join-limit", "practice-join"]);
+
+        calls.length = 0;
+        const board = await fetch(`${baseUrl}/practice-contest/board`);
+        assert.equal(board.status, 200);
+        assert.equal((await board.json()).handler, "practice-board");
+        assert.deepEqual(calls, ["mobile-auth", "practice-board"]);
 
         const real = await fetch(`${baseUrl}/real/contests`);
         assert.equal(real.status, 404);

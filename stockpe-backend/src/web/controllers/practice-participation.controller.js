@@ -16,7 +16,7 @@ async function status(req, res, next) {
     try {
         // The Website BFF requests the read-only board through this existing
         // authenticated Practice route. Ordinary participation remains unchanged.
-        if (req.query.view === "board") {
+        if (req.query?.view === "board") {
             res.set("Cache-Control", "no-store");
             if (!PUBLIC_ID.test(req.params.publicId)) throw new WebError(400, "VALIDATION_ERROR", "Invalid contest identifier.");
             const result = await listPracticeContestBoard(req.params.publicId, req.webAuth.userId);
