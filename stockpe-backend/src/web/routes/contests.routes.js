@@ -27,6 +27,8 @@ const {
     mine,
 } = require("../controllers/practice-participation.controller");
 
+const { webList: globalLeaderboard } = require("../../controllers/practice-global-leaderboard.controller");
+
 const router = express.Router();
 
 const joinLimiter = rateLimit({
@@ -47,6 +49,8 @@ router.use(requireWebSession);
 // available through its separate /api/dashboard contract.
 router.get("/", requireMode("practice"), requireFeature("practiceContests"), listContests);
 router.get("/mine", requireMode("practice"), requireFeature("practiceContests"), mine);
+// Read-only aggregate rankings, authenticated by the same Website session.
+router.get("/leaderboard/global", requireMode("practice"), requireFeature("practiceContests"), globalLeaderboard);
 router.get("/:publicId/participation", requireMode("practice"), requireFeature("practiceContests"), participation);
 router.post("/:publicId/join", requireMode("practice"), requireFeature("practiceContests"), joinLimiter, join);
 router.get("/:publicId", requireMode("practice"), requireFeature("practiceContests"), getContest);
